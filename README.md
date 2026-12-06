@@ -171,3 +171,12 @@ results live in `bench/`. The benchmark is never vendored or modified.
 ## Requirements
 
 Node 22 or newer.
+
+`better-sqlite3` is a native module and installs a prebuilt binary. npm 12
+blocks install scripts by default; if `npm install` warns that the script was
+blocked, allow it once:
+
+```bash
+npm install-scripts approve better-sqlite3
+npm install
+```
