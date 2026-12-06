@@ -19,5 +19,8 @@
   "devDependencies": {
     "typescript": "^5.7.2",
     "@types/node": "^22.10.2"
+  },
+  "allowScripts": {
+    "better-sqlite3@12.11.1": true
   }
 }
