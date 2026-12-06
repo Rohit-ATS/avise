@@ -1,10 +1,11 @@
-import { openLedger, type Ledger } from '@avise/ledger';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
+import { createBackend } from './backend/index.js';
+import type { BackendConfig, LedgerBackend } from './backend/types.js';
 import { SERVER_INSTRUCTIONS, TOOL_SPECS } from './descriptions.js';
 import { ensureDbDir, resolvePaths, type ResolvedPaths } from './paths.js';
 import { loadPolicy, type Policy } from './policy.js';
@@ -14,19 +15,30 @@ export const SERVER_NAME = 'avise';
 export const SERVER_VERSION = '0.1.0';
 
 export interface AviseContext {
-  ledger: Ledger;
+  /** The ledger, behind the backend seam. */
+  backend: LedgerBackend;
   tools: AviseTools;
   policy: Policy;
   paths: ResolvedPaths;
 }
 
-/** Opens the ledger and loads policy, creating `.avise/` if it is missing. */
+/**
+ * Chooses the backend for these options. `--db <path>` — and the `$AVISE_DB`
+ * and git-root fallbacks that `resolvePaths` applies to it — select the local
+ * SQLite ledger. Cross-machine team mode will add a kind here; nothing else in
+ * the server has to know.
+ */
+export function backendConfigFor(paths: ResolvedPaths): BackendConfig {
+  return { kind: 'local', dbPath: paths.dbPath };
+}
+
+/** Opens the backend and loads policy, creating `.avise/` if it is missing. */
 export function createContext(opts: { db?: string; cwd?: string } = {}): AviseContext {
   const paths = resolvePaths(opts);
   ensureDbDir(paths.dbPath);
   const policy = loadPolicy(paths.aviseDir);
-  const ledger = openLedger(paths.dbPath);
-  return { ledger, tools: new AviseTools(ledger, policy), policy, paths };
+  const backend = createBackend(backendConfigFor(paths));
+  return { backend, tools: new AviseTools(backend, policy), policy, paths };
 }
 
 type Args = Record<string, unknown>;

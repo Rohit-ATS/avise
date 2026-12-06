@@ -1,4 +1,5 @@
 export {
+  backendConfigFor,
   callTool,
   createContext,
   createServer,
@@ -6,6 +7,12 @@ export {
   SERVER_VERSION,
   type AviseContext,
 } from './server.js';
+export {
+  createBackend,
+  LocalBackend,
+  type BackendConfig,
+  type LedgerBackend,
+} from './backend/index.js';
 export { SERVER_INSTRUCTIONS, TOOL_SPECS, type ToolSpec } from './descriptions.js';
 export {
   DEFAULT_POLICY,

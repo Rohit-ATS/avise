@@ -12,7 +12,7 @@ import {
   type Scope,
   type Verdict,
 } from '@avise/core';
-import type { Ledger } from '@avise/ledger';
+import type { LedgerBackend } from './backend/types.js';
 import { DEFAULT_POLICY, type Policy } from './policy.js';
 
 /** The verdict vocabulary the tools speak, which is not core's. */
@@ -236,10 +236,17 @@ function join(...blocks: Array<string | undefined>): string {
  * same object, so neither path can drift from the other.
  */
 export class AviseTools {
-  readonly ledger: Ledger;
+  /**
+   * The ledger, reached only through the backend seam. A `Ledger` satisfies
+   * `LedgerBackend` structurally, so passing one directly still works.
+   */
+  readonly ledger: LedgerBackend;
   readonly policy: Policy;
 
-  constructor(ledger: Ledger, policy: Policy = { ...DEFAULT_POLICY, overrides: {}, warnings: [] }) {
+  constructor(
+    ledger: LedgerBackend,
+    policy: Policy = { ...DEFAULT_POLICY, overrides: {}, warnings: [] },
+  ) {
     this.ledger = ledger;
     this.policy = policy;
   }
