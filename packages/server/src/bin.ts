@@ -108,7 +108,7 @@ async function runHttp(): Promise<void> {
 
   const shutdown = (): void => {
     http.close(() => {
-      ctx.ledger.close();
+      ctx.backend.close();
       process.exit(0);
     });
   };
@@ -124,7 +124,7 @@ async function runStdio(): Promise<void> {
 
   const shutdown = (): void => {
     void server.close().finally(() => {
-      ctx.ledger.close();
+      ctx.backend.close();
       process.exit(0);
     });
   };
