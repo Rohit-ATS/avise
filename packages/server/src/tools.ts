@@ -1,0 +1,729 @@
+import {
+  evaluate,
+  formatConflict,
+  formatDuration,
+  parseScope,
+  parseScopes,
+  ScopeParseError,
+  type Conflict,
+  type Decision,
+  type HeldScope,
+  type Mission,
+  type Scope,
+  type Verdict,
+} from '@avise/core';
+import type { Ledger } from '@avise/ledger';
+import { DEFAULT_POLICY, type Policy } from './policy.js';
+
+/** The verdict vocabulary the tools speak, which is not core's. */
+export type ToolVerdict = 'clear' | 'warn' | 'blocked';
+
+export interface ToolResult<T> {
+  /** The structured payload named in the tool contract. */
+  data: T;
+  /**
+   * The same thing rendered for an agent to read. Agents act on these strings,
+   * so this is product surface: never a bare error code.
+   */
+  text: string;
+}
+
+export interface ConflictPayload {
+  scope: string;
+  verdict: 'warn' | 'block';
+  rule: string;
+  reason: string;
+  your_operation: string;
+  holder: string;
+  holder_agent_id: string;
+  holder_operation: string;
+  holder_intent: string;
+  holder_intent_id: string;
+  claimed_ago: string;
+  lease_expires_in: string | null;
+  lease_expired: boolean;
+  /** The full rendered block, exactly as `avise` would print it. */
+  message: string;
+}
+
+export interface DecisionPayload {
+  id: string;
+  title: string;
+  body: string;
+  scope_keys: string[];
+  author: string | null;
+  created_at: number;
+}
+
+export interface MissionPayload {
+  goal: string;
+  constraints: string[];
+  non_goals: string[];
+  set_by: string;
+  set_at: number;
+}
+
+export interface InvalidScopePayload {
+  raw: string;
+  error: string;
+  hint: string;
+}
+
+export interface RegisterAgentResult {
+  agent_id: string;
+  name: string;
+}
+
+export interface DeclareIntentResult {
+  intent_id: string;
+  verdict: ToolVerdict;
+  conflicts: ConflictPayload[];
+  decisions: DecisionPayload[];
+  mission: MissionPayload | null;
+  invalid_scopes?: InvalidScopePayload[];
+  declared_scopes: string[];
+  next_step: string;
+}
+
+export interface ClaimScopeResult {
+  claimed: string[];
+  denied: Array<{ scope: string; holder: string; expires_at: number }>;
+  lease_seconds: number;
+  expires_at: number | null;
+}
+
+export interface QueryScopeResult {
+  scope: string;
+  holders: Array<{
+    agent: string;
+    agent_id: string;
+    operation: string;
+    intent: string;
+    intent_id: string;
+    claimed_ago: string;
+    lease_expires_in: string;
+    expires_at: number;
+  }>;
+  pending_intents: Array<{
+    intent_id: string;
+    agent: string;
+    agent_id: string;
+    summary: string;
+    status: string;
+    operations: string[];
+  }>;
+  recent_decisions: DecisionPayload[];
+}
+
+export interface CheckConflictsResult {
+  verdict: ToolVerdict;
+  conflicts: ConflictPayload[];
+  invalid_scopes?: InvalidScopePayload[];
+}
+
+export interface AnnounceDoneResult {
+  released: string[];
+  notify: string[];
+  decisions_recorded: string[];
+}
+
+export interface SetMissionResult {
+  mission_id: string;
+  superseded?: string;
+}
+
+export class ToolError extends Error {
+  readonly hint: string;
+  constructor(message: string, hint: string) {
+    super(message);
+    this.name = 'ToolError';
+    this.hint = hint;
+  }
+  /** Rendered for an agent: what went wrong and what to do instead. */
+  toText(): string {
+    return `ERROR  ${this.message}\n\n  ${this.hint}`;
+  }
+}
+
+function toMissionPayload(mission: Mission | null): MissionPayload | null {
+  if (mission === null) return null;
+  return {
+    goal: mission.goal,
+    constraints: [...mission.constraints],
+    non_goals: [...mission.nonGoals],
+    set_by: mission.setBy,
+    set_at: mission.setAt,
+  };
+}
+
+function toDecisionPayload(d: Decision): DecisionPayload {
+  return {
+    id: d.id,
+    title: d.title,
+    body: d.body,
+    scope_keys: [...d.scopeKeys],
+    author: d.authorAgent,
+    created_at: d.createdAt,
+  };
+}
+
+function toConflictPayload(c: Conflict, now: number): ConflictPayload {
+  return {
+    scope: c.normKey,
+    verdict: c.verdict,
+    rule: c.rule,
+    reason: c.reason,
+    your_operation: c.incoming.operation,
+    holder: c.holder.agentName ?? c.holder.agentId,
+    holder_agent_id: c.holder.agentId,
+    holder_operation: c.holder.scope.operation,
+    holder_intent: c.holder.intentSummary ?? '(no summary given)',
+    holder_intent_id: c.holder.intentId,
+    claimed_ago: formatDuration(now - c.holder.grantedAt),
+    lease_expires_in: c.leaseExpired ? null : formatDuration(c.holder.expiresAt - now),
+    lease_expired: c.leaseExpired,
+    message: formatConflict(c, now),
+  };
+}
+
+function renderMission(mission: MissionPayload | null): string {
+  if (mission === null) {
+    return 'MISSION  (none set)\n  No mission recorded, so nothing here tells you why this work exists.\n  Ask a human to set one with `avise mission set`.';
+  }
+  const lines = ['MISSION', `  Goal:  ${mission.goal}`];
+  if (mission.constraints.length > 0) {
+    lines.push('  Constraints:');
+    for (const c of mission.constraints) lines.push(`    - ${c}`);
+  }
+  if (mission.non_goals.length > 0) {
+    lines.push('  Non-goals (do NOT do these):');
+    for (const g of mission.non_goals) lines.push(`    - ${g}`);
+  }
+  return lines.join('\n');
+}
+
+function renderDecisions(decisions: DecisionPayload[]): string {
+  if (decisions.length === 0) return '';
+  const lines = ['DECISIONS governing the scopes you declared'];
+  for (const d of decisions) {
+    lines.push('');
+    lines.push(`  ${d.title}`);
+    for (const line of d.body.split('\n')) lines.push(`    ${line}`);
+  }
+  return lines.join('\n');
+}
+
+function renderInvalid(invalid: InvalidScopePayload[]): string {
+  if (invalid.length === 0) return '';
+  const lines = [
+    `NOT PARSED  ${invalid.length} scope${invalid.length === 1 ? '' : 's'} could not be read and ${invalid.length === 1 ? 'was' : 'were'} not recorded`,
+  ];
+  for (const i of invalid) {
+    lines.push('');
+    lines.push(`  "${i.raw}"`);
+    lines.push(`    problem: ${i.error}`);
+    lines.push(`    fix:     ${i.hint}`);
+  }
+  return lines.join('\n');
+}
+
+function join(...blocks: Array<string | undefined>): string {
+  return blocks.filter((b): b is string => typeof b === 'string' && b !== '').join('\n\n');
+}
+
+/**
+ * Every avise tool, with no transport attached. stdio and HTTP both drive this
+ * same object, so neither path can drift from the other.
+ */
+export class AviseTools {
+  readonly ledger: Ledger;
+  readonly policy: Policy;
+
+  constructor(ledger: Ledger, policy: Policy = { ...DEFAULT_POLICY, overrides: {}, warnings: [] }) {
+    this.ledger = ledger;
+    this.policy = policy;
+  }
+
+  #requireAgent(agentId: string): { id: string; name: string } {
+    const agent = this.ledger.getAgent(agentId);
+    if (!agent) {
+      throw new ToolError(
+        `no agent registered with id ${agentId}`,
+        'Call register_agent first and use the agent_id it returns for every later call in this session.',
+      );
+    }
+    this.ledger.touchAgent(agentId);
+    return { id: agent.id, name: agent.name };
+  }
+
+  /** Maps a core verdict to the tool vocabulary, honouring `on_block`. */
+  #toolVerdict(verdict: Verdict): ToolVerdict {
+    if (verdict === 'block') return this.policy.onBlock === 'warn' ? 'warn' : 'blocked';
+    if (verdict === 'warn') return 'warn';
+    return 'clear';
+  }
+
+  // -------------------------------------------------------- register_agent
+
+  registerAgent(input: {
+    name: string;
+    model?: string;
+    worktree_path?: string;
+  }): ToolResult<RegisterAgentResult> {
+    const name = (input.name ?? '').trim();
+    if (name === '') {
+      throw new ToolError(
+        'name is required',
+        'Pass a short stable name other agents will see in conflict messages, such as "agent_a" or "refactor-payments".',
+      );
+    }
+    const agent = this.ledger.registerAgent({
+      name,
+      ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.worktree_path !== undefined ? { worktreePath: input.worktree_path } : {}),
+    });
+
+    const mission = toMissionPayload(this.ledger.getMission());
+    return {
+      data: { agent_id: agent.id, name: agent.name },
+      text: join(
+        `REGISTERED  ${agent.name}\n\n  agent_id: ${agent.id}\n  Pass this agent_id to every other avise tool.`,
+        renderMission(mission),
+        'Next: call declare_intent with the scopes you are about to change, before you change them.',
+      ),
+    };
+  }
+
+  // -------------------------------------------------------- declare_intent
+
+  declareIntent(input: {
+    agent_id: string;
+    task?: string;
+    summary: string;
+    scopes: string[];
+  }): ToolResult<DeclareIntentResult> {
+    const agent = this.#requireAgent(input.agent_id);
+    const summary = (input.summary ?? '').trim();
+    if (summary === '') {
+      throw new ToolError(
+        'summary is required',
+        'Describe in one sentence what you are about to do. Other agents read this verbatim when they collide with you, so write it for them.',
+      );
+    }
+    if (!Array.isArray(input.scopes) || input.scopes.length === 0) {
+      throw new ToolError(
+        'scopes is required and must list at least one scope',
+        'Declare what you are about to change as kind:key=OPERATION strings, for example ["file:src/pay.ts=MODIFY", "symbol:PaymentService=EXTEND"].',
+      );
+    }
+
+    const { scopes, invalid } = parseScopes(input.scopes);
+    const now = Date.now();
+    const existing = this.ledger.activeScopes({ now });
+    const result = evaluate(scopes, existing, {
+      now,
+      selfAgentId: agent.id,
+      overrides: this.policy.overrides,
+    });
+
+    const verdict = this.#toolVerdict(result.verdict);
+    const status = verdict === 'blocked' ? 'blocked' : verdict === 'warn' ? 'warned' : 'open';
+
+    // A blocked intent is still recorded: the collision belongs in the ledger
+    // and the event log even though no claim was granted.
+    const intent = this.ledger.createIntent({
+      agentId: agent.id,
+      ...(input.task !== undefined ? { task: input.task } : {}),
+      summary,
+      scopes,
+      status,
+    });
+
+    for (const conflict of result.conflicts) {
+      this.ledger.recordConflict(conflict, agent.id, intent.id);
+    }
+
+    const conflicts = result.conflicts.map((c) => toConflictPayload(c, now));
+    const decisions = this.ledger
+      .decisionsFor(scopes.map((s) => s.normKey))
+      .map(toDecisionPayload);
+    const mission = toMissionPayload(this.ledger.getMission());
+
+    const nextStep =
+      verdict === 'blocked'
+        ? 'Do NOT write. Resolve the block above first, then declare again.'
+        : verdict === 'warn'
+          ? `Proceed with care. Call claim_scope({ agent_id, intent_id: "${intent.id}", scopes: [...] }) to take the lease, then write.`
+          : `Call claim_scope({ agent_id, intent_id: "${intent.id}", scopes: [...] }) to take the lease, then write.`;
+
+    const headline =
+      verdict === 'blocked'
+        ? `BLOCKED  ${conflicts.length} conflict${conflicts.length === 1 ? '' : 's'} on your declared scopes`
+        : verdict === 'warn'
+          ? `WARN  declared with ${conflicts.length} overlap${conflicts.length === 1 ? '' : 's'} — intent ${intent.id}`
+          : `CLEAR  no agent holds anything you declared — intent ${intent.id}`;
+
+    const scopeList = `  You declared:\n${scopes.map((s) => `    ${s.raw}`).join('\n')}`;
+
+    return {
+      data: {
+        intent_id: intent.id,
+        verdict,
+        conflicts,
+        decisions,
+        mission,
+        ...(invalid.length > 0 ? { invalid_scopes: invalid.map((i) => ({ ...i })) } : {}),
+        declared_scopes: scopes.map((s) => s.raw),
+        next_step: nextStep,
+      },
+      text: join(
+        `${headline}\n\n${scopeList}`,
+        conflicts.map((c) => c.message).join('\n\n'),
+        renderInvalid(invalid.map((i) => ({ ...i }))),
+        renderDecisions(decisions),
+        renderMission(mission),
+        nextStep,
+      ),
+    };
+  }
+
+  // ------------------------------------------------------------ claim_scope
+
+  claimScope(input: {
+    agent_id: string;
+    intent_id: string;
+    scopes: string[];
+    lease_seconds?: number;
+  }): ToolResult<ClaimScopeResult> {
+    const agent = this.#requireAgent(input.agent_id);
+    const intent = this.ledger.getIntent(input.intent_id);
+    if (!intent) {
+      throw new ToolError(
+        `no intent with id ${input.intent_id}`,
+        'Call declare_intent first and pass back the intent_id it returns.',
+      );
+    }
+    if (intent.agentId !== agent.id) {
+      throw new ToolError(
+        `intent ${input.intent_id} belongs to another agent`,
+        'You may only claim scopes for an intent you declared yourself.',
+      );
+    }
+    if (!Array.isArray(input.scopes) || input.scopes.length === 0) {
+      throw new ToolError(
+        'scopes is required and must list at least one scope',
+        'Pass the same scope strings you declared, or a subset of them.',
+      );
+    }
+
+    const { scopes, invalid } = parseScopes(input.scopes);
+    if (scopes.length === 0) {
+      throw new ToolError(
+        'no scope could be parsed',
+        invalid[0]?.hint ?? 'Write each scope as kind:key=OPERATION.',
+      );
+    }
+
+    const leaseSeconds = input.lease_seconds ?? this.policy.leaseSeconds;
+    const granted = this.ledger.grantClaims({
+      agentId: agent.id,
+      intentId: intent.id,
+      scopes,
+      leaseSeconds,
+    });
+
+    const claimed = granted.claimed.map((c) => c.raw);
+    const denied = granted.denied.map((d) => ({
+      scope: d.scope,
+      holder: d.holder,
+      expires_at: d.expiresAt,
+    }));
+    const expiresAt = granted.claimed[0]?.expiresAt ?? null;
+    const now = Date.now();
+
+    const blocks: string[] = [];
+    if (claimed.length > 0) {
+      blocks.push(
+        `CLAIMED  ${claimed.length} scope${claimed.length === 1 ? '' : 's'} for ${formatDuration(leaseSeconds * 1000)}\n\n` +
+          claimed.map((s) => `    ${s}`).join('\n') +
+          `\n\n  Lease expires in ${formatDuration(leaseSeconds * 1000)}. ` +
+          'Call announce_done when you finish, or claim_scope again to extend.',
+      );
+    }
+    if (denied.length > 0) {
+      blocks.push(
+        `DENIED  ${denied.length} scope${denied.length === 1 ? '' : 's'} already held by another agent\n\n` +
+          denied
+            .map(
+              (d) =>
+                `    ${d.scope}\n      held by ${d.holder}, lease expires in ${formatDuration(d.expires_at - now)}\n      query_scope("${d.scope.split('=')[0]}") to see their plan`,
+            )
+            .join('\n') +
+          '\n\n  Do NOT write to a denied scope.',
+      );
+    }
+    if (invalid.length > 0) blocks.push(renderInvalid(invalid.map((i) => ({ ...i }))));
+
+    return {
+      data: { claimed, denied, lease_seconds: leaseSeconds, expires_at: expiresAt },
+      text: join(...blocks),
+    };
+  }
+
+  // ------------------------------------------------------------ query_scope
+
+  /** Accepts `kind:key` or a full `kind:key=OPERATION`. */
+  #scopeKeyOf(raw: string): { normKey: string; scope: Scope } {
+    const text = (raw ?? '').trim();
+    if (text === '') {
+      throw new ToolError(
+        'scope is required',
+        'Pass a scope such as "symbol:PaymentService" or "file:src/pay.ts=MODIFY".',
+      );
+    }
+    try {
+      const scope = parseScope(text.includes('=') ? text : `${text}=READ`);
+      return { normKey: scope.normKey, scope };
+    } catch (err) {
+      if (err instanceof ScopeParseError) throw new ToolError(err.message, err.hint);
+      throw err;
+    }
+  }
+
+  queryScope(input: { scope: string }): ToolResult<QueryScopeResult> {
+    const { normKey } = this.#scopeKeyOf(input.scope);
+    const now = Date.now();
+    const holderRows = this.ledger.scopeHolders(normKey, now);
+    const holders = holderRows.map((h: HeldScope) => ({
+      agent: h.agentName ?? h.agentId,
+      agent_id: h.agentId,
+      operation: h.scope.operation,
+      intent: h.intentSummary ?? '(no summary given)',
+      intent_id: h.intentId,
+      claimed_ago: formatDuration(now - h.grantedAt),
+      lease_expires_in: formatDuration(h.expiresAt - now),
+      expires_at: h.expiresAt,
+    }));
+
+    const pending = this.ledger.pendingIntentsFor(normKey).map((i) => {
+      const agent = this.ledger.getAgent(i.agentId);
+      return {
+        intent_id: i.id,
+        agent: agent?.name ?? i.agentId,
+        agent_id: i.agentId,
+        summary: i.summary,
+        status: i.status,
+        operations: i.scopes.filter((s) => s.normKey === normKey).map((s) => s.operation),
+      };
+    });
+
+    const decisions = this.ledger.decisionsFor([normKey]).map(toDecisionPayload);
+
+    const blocks: string[] = [`SCOPE  ${normKey}`];
+    if (holders.length === 0) {
+      blocks.push('  Held by: nobody. No lease stands in your way.');
+    } else {
+      blocks.push(
+        '  Held by:\n' +
+          holders
+            .map(
+              (h) =>
+                `    ${h.agent}  ${h.operation}  (claimed ${h.claimed_ago} ago, lease expires in ${h.lease_expires_in})\n      their intent: "${h.intent}"`,
+            )
+            .join('\n'),
+      );
+    }
+    if (pending.length > 0) {
+      blocks.push(
+        '  Declared by (claimed or not):\n' +
+          pending
+            .map(
+              (p) =>
+                `    ${p.agent}  ${p.operations.join(', ') || '-'}  [${p.status}]  "${p.summary}"`,
+            )
+            .join('\n'),
+      );
+    }
+    if (decisions.length > 0) blocks.push(renderDecisions(decisions));
+
+    return {
+      data: { scope: normKey, holders, pending_intents: pending, recent_decisions: decisions },
+      text: join(...blocks),
+    };
+  }
+
+  // -------------------------------------------------------- check_conflicts
+
+  /** Dry run. Writes nothing beyond reaping lapsed leases. */
+  checkConflicts(input: { agent_id: string; scopes: string[] }): ToolResult<CheckConflictsResult> {
+    const agentId = (input.agent_id ?? '').trim();
+    if (agentId === '') {
+      throw new ToolError(
+        'agent_id is required',
+        'Pass the agent_id register_agent returned, so your own held scopes are not reported against you.',
+      );
+    }
+    if (!Array.isArray(input.scopes) || input.scopes.length === 0) {
+      throw new ToolError(
+        'scopes is required and must list at least one scope',
+        'Pass the scopes you are considering as kind:key=OPERATION strings.',
+      );
+    }
+
+    const { scopes, invalid } = parseScopes(input.scopes);
+    const now = Date.now();
+    const result = evaluate(scopes, this.ledger.activeScopes({ now }), {
+      now,
+      selfAgentId: agentId,
+      overrides: this.policy.overrides,
+    });
+
+    const verdict = this.#toolVerdict(result.verdict);
+    const conflicts = result.conflicts.map((c) => toConflictPayload(c, now));
+
+    const headline =
+      verdict === 'clear'
+        ? `CLEAR  nothing you listed is held by another agent (dry run, nothing recorded)`
+        : `${verdict === 'blocked' ? 'WOULD BLOCK' : 'WOULD WARN'}  ${conflicts.length} conflict${conflicts.length === 1 ? '' : 's'} (dry run, nothing recorded)`;
+
+    return {
+      data: {
+        verdict,
+        conflicts,
+        ...(invalid.length > 0 ? { invalid_scopes: invalid.map((i) => ({ ...i })) } : {}),
+      },
+      text: join(
+        headline,
+        conflicts.map((c) => c.message).join('\n\n'),
+        renderInvalid(invalid.map((i) => ({ ...i }))),
+        verdict === 'clear'
+          ? 'Nothing is recorded by check_conflicts. Call declare_intent to put your plan on the record.'
+          : 'Nothing is recorded by check_conflicts. Narrow your scopes, then call declare_intent.',
+      ),
+    };
+  }
+
+  // ------------------------------------------------------------ announce_done
+
+  announceDone(input: {
+    agent_id: string;
+    intent_id: string;
+    changeset_summary: string;
+    decisions?: Array<{ title: string; body: string; scope_keys?: string[] }>;
+  }): ToolResult<AnnounceDoneResult> {
+    const agent = this.#requireAgent(input.agent_id);
+    const intent = this.ledger.getIntent(input.intent_id);
+    if (!intent) {
+      throw new ToolError(
+        `no intent with id ${input.intent_id}`,
+        'Pass the intent_id that declare_intent returned for the work you just finished.',
+      );
+    }
+    if (intent.agentId !== agent.id) {
+      throw new ToolError(
+        `intent ${input.intent_id} belongs to another agent`,
+        'You may only close an intent you declared yourself.',
+      );
+    }
+
+    const normKeys = intent.scopes.map((s) => s.normKey);
+
+    // Work out who to notify *before* releasing, while the overlap is visible.
+    const notify = new Set<string>();
+    for (const held of this.ledger.activeScopes({ excludeAgentId: agent.id })) {
+      if (normKeys.includes(held.scope.normKey)) notify.add(held.agentName ?? held.agentId);
+    }
+    for (const key of normKeys) {
+      for (const pending of this.ledger.pendingIntentsFor(key)) {
+        if (pending.agentId === agent.id) continue;
+        const other = this.ledger.getAgent(pending.agentId);
+        notify.add(other?.name ?? pending.agentId);
+      }
+    }
+
+    const released = this.ledger.releaseClaims(intent.id);
+    this.ledger.setIntentStatus(intent.id, 'done');
+    this.ledger.appendEvent(agent.id, 'intent.done', {
+      intentId: intent.id,
+      changesetSummary: input.changeset_summary ?? '',
+      released,
+    });
+
+    const recorded: string[] = [];
+    for (const d of input.decisions ?? []) {
+      const title = (d.title ?? '').trim();
+      if (title === '') continue;
+      const decision = this.ledger.addDecision({
+        title,
+        body: d.body ?? '',
+        scopeKeys: d.scope_keys ?? normKeys,
+        authorAgent: agent.id,
+      });
+      recorded.push(decision.title);
+    }
+
+    const blocks: string[] = [
+      `DONE  intent ${intent.id} closed\n\n  ${input.changeset_summary ?? '(no changeset summary given)'}`,
+    ];
+    blocks.push(
+      released.length > 0
+        ? `  Released:\n${released.map((r) => `    ${r}`).join('\n')}`
+        : '  Released: nothing — you held no lease on this intent.',
+    );
+    if (recorded.length > 0) {
+      blocks.push(`  Decisions recorded:\n${recorded.map((r) => `    ${r}`).join('\n')}`);
+    }
+    if (notify.size > 0) {
+      blocks.push(
+        `  These agents declared or hold overlapping scopes and should re-read before they write:\n${[...notify].map((n) => `    ${n}`).join('\n')}`,
+      );
+    }
+
+    return {
+      data: { released, notify: [...notify], decisions_recorded: recorded },
+      text: join(...blocks),
+    };
+  }
+
+  // ---------------------------------------------------------------- mission
+
+  setMission(input: {
+    goal: string;
+    constraints?: string[];
+    non_goals?: string[];
+    author?: string;
+  }): ToolResult<SetMissionResult> {
+    const goal = (input.goal ?? '').trim();
+    if (goal === '') {
+      throw new ToolError(
+        'goal is required',
+        'State in one or two sentences why this work exists. Agents read it before forming a plan.',
+      );
+    }
+    const previous = this.ledger.getMission();
+    const decision = this.ledger.setMission({
+      goal,
+      constraints: input.constraints ?? [],
+      nonGoals: input.non_goals ?? [],
+      author: input.author ?? 'human',
+    });
+
+    const mission = toMissionPayload(this.ledger.getMission());
+    return {
+      data: {
+        mission_id: decision.id,
+        ...(previous !== null ? { superseded: previous.id } : {}),
+      },
+      text: join(
+        `MISSION SET  ${decision.id}${previous ? `\n\n  Supersedes ${previous.id}. The previous mission is kept on record, not overwritten.` : ''}`,
+        renderMission(mission),
+        'Every declare_intent response from now on carries this, unprompted.',
+      ),
+    };
+  }
+
+  getMission(): ToolResult<MissionPayload | null> {
+    const mission = toMissionPayload(this.ledger.getMission());
+    return { data: mission, text: renderMission(mission) };
+  }
+}
