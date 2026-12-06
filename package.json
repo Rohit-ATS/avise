@@ -1,0 +1,23 @@
+{
+  "name": "avise-workspace",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run lint && npm run build && npm run test --workspaces --if-present && npm run test:integration",
+    "test:integration": "node --test test/integration/dist/*.test.js",
+    "pretest:integration": "tsc -p test/integration/tsconfig.json",
+    "clean": "node scripts/clean.mjs",
+    "lint": "node scripts/check-core-purity.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "@types/node": "^22.10.2"
+  }
+}
