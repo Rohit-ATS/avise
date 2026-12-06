@@ -10,10 +10,164 @@ than replacing them.
 **Status:** pre-alpha. Establishing the CooperBench baseline.
 
 ## Why
+
 Isolation (git worktrees) is solved. Coordination is not. Published results
 show roughly a 30% drop in success when coding agents work together versus
 alone, despite each agent reporting success individually.
 
+avise is not an orchestrator — it does not spawn or assign agents — and not a
+merge tool — it does not resolve text conflicts. It stops conflicts being
+created.
+
+## What a block looks like
+
+```
+BLOCKED  symbol:PaymentService
+
+  You declared:   REPLACE
+  agent_a holds:  EXTEND  (claimed 12m ago, lease expires in 18m)
+  Their intent:   "add retry wrapper to payment failures"
+  Rule:           mutation-vs-destructive
+
+  A REPLACE would discard work already in progress on the same target.
+
+  Options:
+    1. query_scope("symbol:PaymentService") to see their full plan
+    2. Narrow your scope so it does not overlap
+    3. Wait for their lease to expire, then re-declare
+```
+
+The verdict comes from a 6x6 lookup table. No model call, so it is fast, free,
+auditable and benchmarkable.
+
+## Quickstart
+
+From a cold clone:
+
+```bash
+git clone <this repo> && cd avise
+npm install
+npm run build
+npm test            # expect: all workspaces pass
+```
+
+Then wire it into your own repo:
+
+```bash
+cd /path/to/your/repo
+node /path/to/avise/packages/cli/bin/avise init
+```
+
+`init` detects the agents installed in the repo, merges an `avise` MCP server
+entry into each agent's config — backing the file up first and keeping every
+server already there — writes `AVISE.md`, and adds `.avise/` to `.gitignore`.
+It prints exactly what it changed, and running it twice changes nothing.
+
+Set the mission so agents know why the work exists:
+
+```bash
+avise mission set "Cut payment failure rate below 1% this quarter." \
+  --constraint "must stay backward compatible with the v1 API" \
+  --non-goal   "changing the auth system this sprint"
+```
+
+Restart your agent, then watch it:
+
+```bash
+avise status    # agents, held scopes, expiring leases, open conflicts
+avise doctor    # checks the install and says how to fix what is wrong
+```
+
+### Two agents in two worktrees
+
+Each worktree is its own git root, so each would get its own ledger by default
+— which defeats the purpose. Point both at one file:
+
+```bash
+git worktree add ../repo-b
+cd ../repo-b && avise init --db /abs/path/to/repo/.avise/ledger.db
+```
+
+`avise doctor` warns when a config points at a different ledger than the one
+it is inspecting.
+
+### Enforcing it
+
+By default avise is advisory: agents must choose to call it. To make writes
+that no claim covers actually fail:
+
+```bash
+avise init --strict
+```
+
+That installs a Claude Code `PreToolUse` hook on `Write`/`Edit` and a git
+`pre-commit` hook. Both fail open on their own errors, and the pre-commit hook
+honours `AVISE_SKIP=1` so a human is never trapped.
+
+## The loop an agent follows
+
+1. `register_agent` once, at the start.
+2. `declare_intent` before the first write. Returns `clear`, `warn` or
+   `blocked` — plus the mission and every prior decision governing the declared
+   scopes, unprompted and at no extra call.
+3. If blocked: `query_scope` to see the other agent's plan, then narrow the
+   scope or wait.
+4. `claim_scope` to take an expiring lease, then do the work.
+5. `announce_done` to release it, so blocked agents can proceed.
+
+Leases expire on their own, so a crashed agent can never wedge the repository.
+
+## Scopes
+
+A scope is `kind:key=OPERATION`.
+
+- **kinds:** `file` `symbol` `interface` `route` `schema` `config` `dep`
+- **operations:** `READ` `MODIFY` `EXTEND` `REPLACE` `DELETE` `RENAME`
+
+```
+file:src/payments/index.ts=MODIFY
+symbol:PaymentService=EXTEND
+route:POST /checkout=EXTEND
+schema:orders.status=RENAME
+dep:stripe=REPLACE
+```
+
+Pick the narrowest scope that covers the change: a narrow scope collides with
+fewer agents.
+
+## Policy
+
+Optional, at `.avise/policy.toml`:
+
+```toml
+lease_seconds    = 1800
+first_claim_wins = true
+on_block         = "refuse"   # refuse | warn — "warn" makes everything advisory
+escalate_after   = 2
+
+[overrides]
+"file:package-lock.json" = "warn"   # downgrade a noisy path
+```
+
+`[overrides]` only ever downgrades a verdict. Nothing can raise one.
+
+## Layout
+
+| package | what it is |
+|---|---|
+| `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
+| `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
+| `packages/server` | the MCP server and its eight tools, over stdio and HTTP. |
+| `packages/cli` | `avise init / status / guard / arbitrate / doctor / mission`. |
+| `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |
+
+Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).
+
 ## Benchmark
+
 Measured against unmodified upstream CooperBench. Subset selection and raw
 results live in `bench/`. The benchmark is never vendored or modified.
+
+## Requirements
+
+Node 22 or newer.
