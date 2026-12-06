@@ -101,17 +101,35 @@ fi
 
 AGENT="\${AVISE_AGENT_ID:-\$AVISE_AGENT}"
 if [ -z "$AGENT" ]; then
-  echo "avise: AVISE_AGENT_ID is not set, so staged files cannot be checked." >&2
-  echo "       Export the agent_id register_agent returned, or commit with AVISE_SKIP=1." >&2
-  exit 1
+  # No agent id means a human is committing, not a coordinated agent. avise
+  # coordinates agents; it does not police people. Allow it, and say why.
+  echo "avise: AVISE_AGENT_ID is not set, so this commit was not checked against" >&2
+  echo "       any claim. That is expected for a human commit. An agent should" >&2
+  echo "       export the agent_id that register_agent returned." >&2
+  exit 0
 fi
 
 FAILED=""
 for FILE in $(git diff --cached --name-only --diff-filter=ACMR); do
-  if ! avise guard --agent "$AGENT" --file "$FILE" >/dev/null 2>&1; then
-    FAILED="$FAILED  $FILE
+  avise guard --agent "$AGENT" --file "$FILE" >/dev/null 2>&1
+  STATUS=$?
+  case "$STATUS" in
+    0)
+      # Covered by a claim this agent holds.
+      ;;
+    1)
+      # A definite "no claim covers this file".
+      FAILED="$FAILED  $FILE
 "
-  fi
+      ;;
+    *)
+      # The guard could not run at all (not installed, not on PATH, usage
+      # error). Fail open: a broken check must not stop the commit. Blocking
+      # here would over-block, and over-blocking is what gets avise uninstalled.
+      echo "avise: could not check $FILE (guard exited $STATUS); allowing the commit." >&2
+      echo "       Run \\\`avise doctor\\\` to find out why." >&2
+      ;;
+  esac
 done
 
 if [ -n "$FAILED" ]; then
