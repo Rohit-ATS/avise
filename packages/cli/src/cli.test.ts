@@ -1,0 +1,622 @@
+import { openLedger, type Ledger } from '@avise/ledger';
+import { AviseTools, DEFAULT_POLICY, type Policy } from '@avise/server';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
+import { detectAgents } from './detect.js';
+import { init, renderInit } from './init.js';
+
+function policy(over: Partial<Policy> = {}): Policy {
+  return { ...DEFAULT_POLICY, overrides: {}, warnings: [], ...over };
+}
+
+/** A real git repo in a temp dir, so path resolution behaves as in the wild. */
+function repo(opts: { agents?: string[] } = {}): { dir: string; dispose: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'avise-cli-'));
+  execFileSync('git', ['init', '--quiet'], { cwd: dir, stdio: 'ignore' });
+  for (const marker of opts.agents ?? []) {
+    if (marker.endsWith('/')) mkdirSync(join(dir, marker), { recursive: true });
+    else writeFileSync(join(dir, marker), `# ${marker}\n`, 'utf8');
+  }
+  return {
+    dir,
+    dispose: () => {
+      try {
+        // Windows holds a handle on a just-closed SQLite file for a moment,
+        // and git leaves read-only objects behind. A temp dir that outlives
+        // the run is harmless, so cleanup must never fail the test.
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      } catch {
+        // left for the OS to reap
+      }
+    },
+  };
+}
+
+function ledgerIn(dir: string): Ledger {
+  const path = join(dir, '.avise', 'ledger.db');
+  mkdirSync(join(dir, '.avise'), { recursive: true });
+  return openLedger(path);
+}
+
+// --------------------------------------------------------------------- init
+
+test('init detects Claude Code and writes a merged MCP config', () => {
+  const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
+  try {
+    const result = init({ cwd: r.dir, home: r.dir });
+    assert.deepEqual(
+      result.detected.map((a) => a.id),
+      ['claude-code'],
+    );
+
+    const config = JSON.parse(readFileSync(join(r.dir, '.mcp.json'), 'utf8')) as {
+      mcpServers: Record<string, { command: string; args: string[] }>;
+    };
+    assert.ok(config.mcpServers['avise'], 'the avise server is registered');
+    assert.ok(
+      config.mcpServers['avise']!.args.includes('--db'),
+      'the ledger path is written explicitly, so sibling worktrees can share one',
+    );
+
+    // AVISE.md and the include line.
+    const aviseMd = readFileSync(join(r.dir, 'AVISE.md'), 'utf8');
+    assert.match(aviseMd, /declare_intent/);
+    assert.ok(aviseMd.split('\n').length < 60, 'AVISE.md stays short enough to be read');
+    assert.match(readFileSync(join(r.dir, 'CLAUDE.md'), 'utf8'), /AVISE\.md/);
+    assert.match(readFileSync(join(r.dir, '.gitignore'), 'utf8'), /^\.avise\/$/m);
+
+    assert.equal(result.noop, false);
+  } finally {
+    r.dispose();
+  }
+});
+
+test('init run twice changes nothing the second time', () => {
+  const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
+  try {
+    const first = init({ cwd: r.dir, home: r.dir });
+    assert.equal(first.noop, false);
+
+    const snapshot = (p: string): string => readFileSync(join(r.dir, p), 'utf8');
+    const before = {
+      mcp: snapshot('.mcp.json'),
+      md: snapshot('AVISE.md'),
+      claude: snapshot('CLAUDE.md'),
+      gitignore: snapshot('.gitignore'),
+    };
+
+    const second = init({ cwd: r.dir, home: r.dir });
+    assert.equal(second.noop, true, 'a second init must be a no-op');
+    assert.ok(
+      second.changes.every((c) => c.kind === 'unchanged' || c.kind === 'skipped'),
+      `unexpected writes: ${JSON.stringify(second.changes.filter((c) => c.kind !== 'unchanged' && c.kind !== 'skipped'))}`,
+    );
+
+    assert.equal(snapshot('.mcp.json'), before.mcp);
+    assert.equal(snapshot('AVISE.md'), before.md);
+    assert.equal(snapshot('CLAUDE.md'), before.claude);
+    assert.equal(snapshot('.gitignore'), before.gitignore);
+    assert.match(renderInit(second, false), /Nothing changed/);
+  } finally {
+    r.dispose();
+  }
+});
+
+test('init merges into an existing MCP config and backs it up first', () => {
+  const r = repo({ agents: ['.claude/'] });
+  try {
+    writeFileSync(
+      join(r.dir, '.mcp.json'),
+      JSON.stringify({ mcpServers: { existing: { command: 'node', args: ['other.js'] } } }, null, 2),
+      'utf8',
+    );
+
+    const result = init({ cwd: r.dir, home: r.dir });
+    const config = JSON.parse(readFileSync(join(r.dir, '.mcp.json'), 'utf8')) as {
+      mcpServers: Record<string, unknown>;
+    };
+    assert.ok(config.mcpServers['existing'], 'the existing server survives');
+    assert.ok(config.mcpServers['avise'], 'and avise is added alongside it');
+
+    const backup = result.changes.find((c) => c.path.endsWith('.mcp.json'))!.backup;
+    assert.ok(backup, 'the file was backed up before being edited');
+    const restored = JSON.parse(readFileSync(backup, 'utf8')) as { mcpServers: Record<string, unknown> };
+    assert.equal(restored.mcpServers['avise'], undefined, 'the backup is the original');
+  } finally {
+    r.dispose();
+  }
+});
+
+test('init refuses to touch a config that is not valid JSON', () => {
+  const r = repo({ agents: ['.claude/'] });
+  try {
+    writeFileSync(join(r.dir, '.mcp.json'), '{ this is not json', 'utf8');
+    const result = init({ cwd: r.dir, home: r.dir });
+    const change = result.changes.find((c) => c.path.endsWith('.mcp.json'))!;
+    assert.equal(change.kind, 'skipped');
+    assert.match(change.detail, /not valid JSON/);
+    assert.equal(
+      readFileSync(join(r.dir, '.mcp.json'), 'utf8'),
+      '{ this is not json',
+      'a file avise cannot parse is left strictly alone',
+    );
+  } finally {
+    r.dispose();
+  }
+});
+
+test('init does not create an instruction file the user never had', () => {
+  const r = repo({ agents: ['.claude/'] });
+  try {
+    const result = init({ cwd: r.dir, home: r.dir });
+    const skipped = result.changes.find((c) => c.path.endsWith('CLAUDE.md'))!;
+    assert.equal(skipped.kind, 'skipped');
+    assert.match(skipped.detail, /not present, so not created/);
+  } finally {
+    r.dispose();
+  }
+});
+
+test('init reports plainly when no agent is detected', () => {
+  const r = repo();
+  try {
+    const result = init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    assert.equal(result.detected.length, 0);
+    const text = renderInit(result, false);
+    assert.match(text, /Detected agents: none/);
+    assert.match(text, /Add the MCP server by hand/);
+  } finally {
+    r.dispose();
+  }
+});
+
+test('init --strict installs the blocking hooks, and is still idempotent', () => {
+  const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
+  try {
+    const first = init({ cwd: r.dir, home: r.dir, strict: true });
+    assert.ok(
+      first.changes.some((c) => /PreToolUse/.test(c.detail)),
+      'the Claude Code hook is installed',
+    );
+    const settings = readFileSync(join(r.dir, '.claude', 'settings.json'), 'utf8');
+    assert.match(settings, /claude-pretooluse/);
+    assert.match(settings, /Write\|Edit/);
+    const preCommit = readFileSync(join(r.dir, '.git', 'hooks', 'pre-commit'), 'utf8');
+    assert.match(preCommit, /avise guard --agent/);
+    assert.match(preCommit, /AVISE_SKIP/, 'a human can always get past it');
+
+    const second = init({ cwd: r.dir, home: r.dir, strict: true });
+    assert.equal(second.noop, true, '--strict must also be idempotent');
+  } finally {
+    r.dispose();
+  }
+});
+
+test('default init stays advisory: no hooks are installed', () => {
+  const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
+  try {
+    init({ cwd: r.dir, home: r.dir });
+    assert.throws(() => readFileSync(join(r.dir, '.git', 'hooks', 'pre-commit'), 'utf8'));
+    const text = renderInit(init({ cwd: r.dir, home: r.dir }), false);
+    assert.match(text, /advisory by default/);
+  } finally {
+    r.dispose();
+  }
+});
+
+test('detectAgents finds Cursor and Codex by their own markers', () => {
+  const r = repo({ agents: ['.cursor/', '.codex/'] });
+  try {
+    const found = detectAgents(r.dir, join(r.dir, 'no-home'));
+    assert.deepEqual(found.map((a) => a.id).sort(), ['codex', 'cursor']);
+    assert.equal(found.find((a) => a.id === 'cursor')!.configPath, '.cursor/mcp.json');
+    assert.equal(found.find((a) => a.id === 'codex')!.configFormat, 'toml');
+  } finally {
+    r.dispose();
+  }
+});
+
+test('init writes a TOML block for Codex without rewriting the rest of the file', () => {
+  const r = repo({ agents: ['.codex/'] });
+  try {
+    writeFileSync(join(r.dir, '.codex', 'config.toml'), 'model = "o3"\n\n[mcp_servers.other]\ncommand = "x"\n', 'utf8');
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const toml = readFileSync(join(r.dir, '.codex', 'config.toml'), 'utf8');
+    assert.match(toml, /model = "o3"/, 'existing settings survive');
+    assert.match(toml, /\[mcp_servers\.other\]/, 'existing servers survive');
+    assert.match(toml, /\[mcp_servers\.avise\]/);
+
+    const second = init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    assert.ok(
+      second.changes.filter((c) => c.path.endsWith('config.toml')).every((c) => c.kind === 'unchanged'),
+    );
+  } finally {
+    r.dispose();
+  }
+});
+
+// ------------------------------------------------------------------- status
+
+test('status shows the mission, held scopes and open conflicts', () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(ledger, policy());
+
+    tools.setMission({
+      goal: 'Cut payment failure rate below 1% this quarter.',
+      constraints: ['must stay backward compatible with the v1 API'],
+      non_goals: ['changing the auth system this sprint'],
+      author: 'human',
+    });
+
+    const a = tools.registerAgent({ name: 'agent_a' }).data.agent_id;
+    const b = tools.registerAgent({ name: 'agent_b' }).data.agent_id;
+    const intentA = tools.declareIntent({
+      agent_id: a,
+      summary: 'add retry wrapper to payment failures',
+      scopes: ['symbol:PaymentService=EXTEND'],
+    });
+    tools.claimScope({
+      agent_id: a,
+      intent_id: intentA.data.intent_id,
+      scopes: ['symbol:PaymentService=EXTEND'],
+      lease_seconds: 1800,
+    });
+    tools.declareIntent({
+      agent_id: b,
+      summary: 'rewrite PaymentService',
+      scopes: ['symbol:PaymentService=REPLACE'],
+    });
+
+    const out = status(ledger);
+    assert.equal(out.code, 0);
+
+    // The mission is first: it is what a human most needs to re-read.
+    assert.match(out.text, /^MISSION/);
+    assert.match(out.text, /Cut payment failure rate below 1% this quarter\./);
+    assert.match(out.text, /NOT: {2}changing the auth system this sprint/);
+
+    assert.match(out.text, /AGENTS {2}2/);
+    assert.match(out.text, /HELD SCOPES {2}1/);
+    assert.match(out.text, /symbol:PaymentService\s+EXTEND\s+agent_a/);
+    assert.match(out.text, /OPEN CONFLICTS {2}1/);
+    assert.match(out.text, /mutation-vs-destructive/);
+    assert.match(out.text, /avise arbitrate [0-9a-f-]{36} --allow \| --deny/);
+
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('status on an empty ledger says so rather than printing an empty table', () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+    const out = status(ledger);
+    assert.match(out.text, /MISSION {2}none set/);
+    assert.match(out.text, /none registered yet/);
+    assert.match(out.text, /nothing is claimed; every scope is free/);
+    assert.match(out.text, /none outstanding/);
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+// -------------------------------------------------------------------- guard
+
+test('guard exits 0 for a file the agent holds, and 1 for one it does not', () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(ledger, policy());
+    const a = tools.registerAgent({ name: 'agent_a' }).data.agent_id;
+    const intent = tools.declareIntent({
+      agent_id: a,
+      summary: 'edit the payment entry point',
+      scopes: ['file:src/pay.ts=MODIFY'],
+    });
+    tools.claimScope({
+      agent_id: a,
+      intent_id: intent.data.intent_id,
+      scopes: ['file:src/pay.ts=MODIFY'],
+    });
+
+    const allowed = guard(ledger, {
+      agent: a,
+      file: join(r.dir, 'src', 'pay.ts'),
+      repoRoot: r.dir,
+    });
+    assert.equal(allowed.code, 0);
+    assert.match(allowed.text, /^ALLOWED {2}src\/pay\.ts/);
+
+    const denied = guard(ledger, {
+      agent: a,
+      file: join(r.dir, 'src', 'other.ts'),
+      repoRoot: r.dir,
+    });
+    assert.equal(denied.code, 1);
+    assert.match(denied.text, /^DENIED {2}src\/other\.ts/);
+    assert.match(denied.text, /holds no claim covering this file/);
+    assert.match(denied.text, /declare_intent/, 'a denial always says how to get unstuck');
+    assert.match(denied.text, /file:src\/other\.ts=MODIFY/);
+
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('guard names the other agent when someone else holds the file', () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(ledger, policy());
+    const a = tools.registerAgent({ name: 'agent_a' }).data.agent_id;
+    const b = tools.registerAgent({ name: 'agent_b' }).data.agent_id;
+    const intent = tools.declareIntent({
+      agent_id: a,
+      summary: 'add retry wrapper to payment failures',
+      scopes: ['file:src/pay.ts=MODIFY'],
+    });
+    tools.claimScope({
+      agent_id: a,
+      intent_id: intent.data.intent_id,
+      scopes: ['file:src/pay.ts=MODIFY'],
+    });
+
+    const out = guard(ledger, { agent: b, file: join(r.dir, 'src', 'pay.ts'), repoRoot: r.dir });
+    assert.equal(out.code, 1);
+    assert.match(out.text, /agent_a holds this file: MODIFY/);
+    assert.match(out.text, /"add retry wrapper to payment failures"/);
+    assert.match(out.text, /query_scope\("file:src\/pay\.ts"\)/);
+
+    // An unknown agent is refused, not waved through.
+    const unknown = guard(ledger, {
+      agent: 'not-an-agent',
+      file: join(r.dir, 'src', 'pay.ts'),
+      repoRoot: r.dir,
+    });
+    assert.equal(unknown.code, 1);
+    assert.match(unknown.text, /No agent is registered/);
+
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('guard normalizes Windows separators to the scope key form', () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(ledger, policy());
+    const a = tools.registerAgent({ name: 'agent_a' }).data.agent_id;
+    const intent = tools.declareIntent({
+      agent_id: a,
+      summary: 'edit nested file',
+      scopes: ['file:src/deep/nested.ts=MODIFY'],
+    });
+    tools.claimScope({
+      agent_id: a,
+      intent_id: intent.data.intent_id,
+      scopes: ['file:src/deep/nested.ts=MODIFY'],
+    });
+
+    const out = guard(ledger, {
+      agent: a,
+      file: join(r.dir, 'src', 'deep', 'nested.ts'),
+      repoRoot: r.dir,
+    });
+    assert.equal(out.code, 0, 'a native path must match a posix scope key');
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+// ---------------------------------------------------------------- arbitrate
+
+test('arbitrate closes a conflict and is explicit that it does not move the lease', () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+    const tools = new AviseTools(ledger, policy());
+    const a = tools.registerAgent({ name: 'agent_a' }).data.agent_id;
+    const b = tools.registerAgent({ name: 'agent_b' }).data.agent_id;
+    const intentA = tools.declareIntent({
+      agent_id: a,
+      summary: 'add retry wrapper to payment failures',
+      scopes: ['symbol:PaymentService=EXTEND'],
+    });
+    tools.claimScope({
+      agent_id: a,
+      intent_id: intentA.data.intent_id,
+      scopes: ['symbol:PaymentService=EXTEND'],
+    });
+    tools.declareIntent({
+      agent_id: b,
+      summary: 'rewrite PaymentService',
+      scopes: ['symbol:PaymentService=REPLACE'],
+    });
+
+    const conflictId = ledger.openConflicts()[0]!.id;
+    const out = arbitrate(ledger, {
+      conflictId,
+      decision: 'allow',
+      note: 'agent_b takes over after agent_a lands',
+    });
+
+    assert.equal(out.code, 0);
+    assert.match(out.text, /^ALLOWED {2}symbol:PaymentService/);
+    assert.match(out.text, /agent_b wanted REPLACE; agent_a holds EXTEND/);
+    assert.match(out.text, /does NOT move the lease/);
+    assert.equal(ledger.openConflicts().length, 0);
+    assert.equal(
+      ledger.scopeHolders('symbol:PaymentService').length,
+      1,
+      'arbitration never takes a lease from a running agent',
+    );
+
+    // Resolving twice, and resolving nothing, both fail legibly.
+    const again = arbitrate(ledger, { conflictId, decision: 'deny' });
+    assert.equal(again.code, 1);
+    assert.match(again.text, /already resolved/);
+
+    const missing = arbitrate(ledger, { conflictId: 'nope', decision: 'deny' });
+    assert.equal(missing.code, 1);
+    assert.match(missing.text, /no conflict with id nope/);
+    assert.match(missing.text, /avise status/);
+
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+// ------------------------------------------------------------------- doctor
+
+test('doctor diagnoses a missing MCP config and says how to fix it', () => {
+  const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
+  try {
+    // Agent installed, avise never run: the config is missing.
+    const ledger = ledgerIn(r.dir);
+    const out = doctor(ledger, null, { cwd: r.dir, home: join(r.dir, 'no-home') });
+
+    assert.equal(out.code, 1, 'a missing config is an error, not a warning');
+    assert.match(out.text, /ERROR.*\.mcp\.json is missing/);
+    assert.match(out.text, /fix: Run `avise init`/);
+    assert.match(out.text, /AVISE\.md is missing/);
+    assert.match(out.text, /CLAUDE\.md does not reference AVISE\.md/);
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('doctor is clean after init, and flags a missing mission as a warning only', () => {
+  const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
+  try {
+    init({ cwd: r.dir, home: r.dir });
+    const ledger = ledgerIn(r.dir);
+
+    const out = doctor(ledger, null, { cwd: r.dir, home: r.dir });
+    assert.equal(out.code, 0, 'a missing mission must never be an error');
+    assert.match(out.text, /warn {2}no mission is set/);
+    assert.match(out.text, /fix: avise mission set/);
+    assert.match(out.text, /ok {4}Claude Code: configured in \.mcp\.json/);
+    assert.match(out.text, /ok {4}AVISE\.md present/);
+    assert.match(out.text, /advisory mode/);
+    assert.doesNotMatch(out.text, /ERROR/);
+
+    // With a mission set, that warning goes away.
+    new AviseTools(ledger, policy()).setMission({
+      goal: 'Cut payment failure rate below 1%.',
+      non_goals: ['changing auth'],
+      author: 'human',
+    });
+    const after = doctor(ledger, null, { cwd: r.dir, home: r.dir });
+    assert.doesNotMatch(after.text, /no mission is set/);
+    assert.match(after.text, /ok {4}mission set by human/);
+    assert.equal(after.code, 0);
+
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('doctor reports an unopenable ledger as an error with a recovery step', () => {
+  const r = repo();
+  try {
+    const out = doctor(null, 'file is not a database', { cwd: r.dir, home: join(r.dir, 'no-home') });
+    assert.equal(out.code, 1);
+    assert.match(out.text, /ERROR.*could not be opened: file is not a database/);
+    assert.match(out.text, /Run `avise init` to create it/);
+    assert.match(out.text, /safe to lose/);
+  } finally {
+    r.dispose();
+  }
+});
+
+test('doctor warns when a config points at a different ledger than this one', () => {
+  const r = repo({ agents: ['.claude/'] });
+  try {
+    init({ cwd: r.dir, home: r.dir, db: join(r.dir, 'elsewhere.db') });
+    const ledger = ledgerIn(r.dir);
+    const out = doctor(ledger, null, { cwd: r.dir, home: r.dir });
+    assert.match(out.text, /points at a different ledger/);
+    assert.match(out.text, /Two agents on two ledgers cannot see each other/);
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+test('doctor warns that on_block = warn means nothing is ever blocked', () => {
+  const r = repo({ agents: ['.claude/'] });
+  try {
+    init({ cwd: r.dir, home: r.dir });
+    writeFileSync(join(r.dir, '.avise', 'policy.toml'), 'on_block = "warn"\n', 'utf8');
+    const ledger = ledgerIn(r.dir);
+    const out = doctor(ledger, null, { cwd: r.dir, home: r.dir });
+    assert.match(out.text, /advisory-soft, so nothing is ever blocked/);
+    assert.match(out.text, /Set on_block = "refuse"/);
+    assert.equal(out.code, 0, 'a deliberate policy choice is not an error');
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});
+
+// ------------------------------------------------------------------ mission
+
+test('avise mission set and show round-trip, and supersede keeps history', () => {
+  const r = repo();
+  try {
+    init({ cwd: r.dir, home: join(r.dir, 'no-home') });
+    const ledger = ledgerIn(r.dir);
+
+    assert.match(missionShow(ledger).text, /MISSION {2}none set/);
+
+    const set = missionSet(ledger, {
+      goal: 'Cut payment failure rate below 1% this quarter.',
+      constraints: ['must stay backward compatible with the v1 API'],
+      nonGoals: ['changing the auth system this sprint'],
+    });
+    assert.equal(set.code, 0);
+    assert.match(set.text, /^MISSION SET/);
+
+    const shown = missionShow(ledger).text;
+    assert.match(shown, /Goal: {2}Cut payment failure rate below 1% this quarter\./);
+    assert.match(shown, /- must stay backward compatible with the v1 API/);
+    assert.match(shown, /- NOT changing the auth system this sprint/);
+
+    const second = missionSet(ledger, {
+      goal: 'Ship the new checkout flow.',
+      constraints: [],
+      nonGoals: [],
+    });
+    assert.match(second.text, /Supersedes the previous mission/);
+    assert.match(second.text, /kept on record, not overwritten/);
+    assert.equal(ledger.missionHistory().length, 2);
+
+    assert.equal(missionSet(ledger, { goal: '  ', constraints: [], nonGoals: [] }).code, 1);
+    ledger.close();
+  } finally {
+    r.dispose();
+  }
+});

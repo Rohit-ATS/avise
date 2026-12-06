@@ -1,0 +1,34 @@
+{
+  "name": "@avise/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "avise": "./bin/avise"
+  },
+  "files": [
+    "bin",
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test \"dist/**/*.test.js\""
+  },
+  "dependencies": {
+    "@avise/core": "0.1.0",
+    "@avise/ledger": "0.1.0",
+    "@avise/server": "0.1.0",
+    "@avise/hooks": "0.1.0"
+  }
+}

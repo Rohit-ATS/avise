@@ -1,0 +1,8 @@
+#!/usr/bin/env node
+import('../dist/bin.js').catch((err) => {
+  process.stderr.write(
+    `avise: could not start (${err && err.message ? err.message : String(err)}).\n` +
+      'If you are running from a clone, build it first: npm install && npm run build\n',
+  );
+  process.exit(1);
+});
