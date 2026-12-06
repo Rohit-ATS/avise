@@ -1,0 +1,941 @@
+import { MISSION_TITLE, type Conflict, type HeldScope, type IntentStatus, type Operation, type Scope, type ScopeKind } from '@avise/core';
+import Database from 'better-sqlite3';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { EventType } from './events.js';
+import type {
+  Agent,
+  ClaimRow,
+  ConflictRow,
+  Decision,
+  DeniedClaim,
+  EventRow,
+  GrantResult,
+  Intent,
+  LedgerStatus,
+  Mission,
+} from './types.js';
+
+/** Default lease length, in seconds. Overridden by `.avise/policy.toml`. */
+export const DEFAULT_LEASE_SECONDS = 1800;
+
+/**
+ * How long a lapsed claim stays visible to `activeScopes`. Expired claims no
+ * longer block, but an agent still needs to know someone was recently working
+ * here — that is the difference between `clear` and `warn`.
+ */
+export const EXPIRED_GRACE_MS = 6 * 60 * 60 * 1000;
+
+const EXPIRING_SOON_MS = 5 * 60 * 1000;
+
+function schemaSql(): string {
+  // packages/core ships schema.sql as a data asset; reading it here keeps all
+  // filesystem access out of core.
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    join(here, '..', '..', 'core', 'dist', 'schema.sql'),
+    join(here, '..', 'node_modules', '@avise', 'core', 'dist', 'schema.sql'),
+    join(here, '..', '..', '..', 'node_modules', '@avise', 'core', 'dist', 'schema.sql'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      return readFileSync(candidate, 'utf8');
+    } catch {
+      // try the next layout
+    }
+  }
+  throw new Error(
+    `avise: could not locate @avise/core schema.sql. Looked in:\n  ${candidates.join('\n  ')}\n` +
+      'Run `npm run build` at the repo root.',
+  );
+}
+
+interface AgentRowRaw {
+  id: string;
+  name: string;
+  model: string | null;
+  worktree_path: string | null;
+  registered_at: number;
+  last_seen_at: number;
+}
+
+interface IntentRowRaw {
+  id: string;
+  agent_id: string;
+  task: string | null;
+  summary: string;
+  status: IntentStatus;
+  created_at: number;
+  updated_at: number;
+}
+
+interface ScopeRowRaw {
+  raw: string;
+  kind: string;
+  key: string;
+  norm_key: string;
+  operation: string;
+}
+
+interface ClaimRowRaw extends ScopeRowRaw {
+  id: string;
+  agent_id: string;
+  intent_id: string;
+  status: 'held' | 'released' | 'expired';
+  granted_at: number;
+  expires_at: number;
+  released_at: number | null;
+}
+
+interface HeldScopeRowRaw extends ClaimRowRaw {
+  agent_name: string | null;
+  intent_summary: string | null;
+}
+
+interface ConflictRowRaw {
+  id: string;
+  norm_key: string;
+  verdict: 'warn' | 'block';
+  rule: string;
+  reason: string;
+  incoming_agent_id: string;
+  incoming_intent_id: string | null;
+  incoming_raw: string;
+  incoming_operation: string;
+  holder_agent_id: string;
+  holder_intent_id: string | null;
+  holder_raw: string;
+  holder_operation: string;
+  detected_at: number;
+  resolved_at: number | null;
+  resolution: string | null;
+  resolved_by: string | null;
+}
+
+interface DecisionRowRaw {
+  id: string;
+  title: string;
+  body: string;
+  scope_keys: string;
+  author_agent: string | null;
+  supersedes: string | null;
+  created_at: number;
+}
+
+function toScope(row: ScopeRowRaw): Scope {
+  return Object.freeze({
+    raw: row.raw,
+    kind: row.kind as ScopeKind,
+    key: row.key,
+    normKey: row.norm_key,
+    operation: row.operation as Operation,
+  });
+}
+
+function toAgent(row: AgentRowRaw): Agent {
+  return {
+    id: row.id,
+    name: row.name,
+    model: row.model,
+    worktreePath: row.worktree_path,
+    registeredAt: row.registered_at,
+    lastSeenAt: row.last_seen_at,
+  };
+}
+
+function toClaim(row: ClaimRowRaw): ClaimRow {
+  return {
+    id: row.id,
+    agentId: row.agent_id,
+    intentId: row.intent_id,
+    raw: row.raw,
+    kind: row.kind as ScopeKind,
+    key: row.key,
+    normKey: row.norm_key,
+    operation: row.operation as Operation,
+    status: row.status,
+    grantedAt: row.granted_at,
+    expiresAt: row.expires_at,
+    releasedAt: row.released_at,
+  };
+}
+
+function toHeldScope(row: HeldScopeRowRaw): HeldScope {
+  return {
+    claimId: row.id,
+    agentId: row.agent_id,
+    agentName: row.agent_name ?? row.agent_id,
+    intentId: row.intent_id,
+    intentSummary: row.intent_summary ?? undefined,
+    scope: toScope(row),
+    status: row.status,
+    grantedAt: row.granted_at,
+    expiresAt: row.expires_at,
+  };
+}
+
+function toConflictRow(row: ConflictRowRaw): ConflictRow {
+  return {
+    id: row.id,
+    normKey: row.norm_key,
+    verdict: row.verdict,
+    rule: row.rule,
+    reason: row.reason,
+    incomingAgentId: row.incoming_agent_id,
+    incomingIntentId: row.incoming_intent_id,
+    incomingRaw: row.incoming_raw,
+    incomingOperation: row.incoming_operation as Operation,
+    holderAgentId: row.holder_agent_id,
+    holderIntentId: row.holder_intent_id,
+    holderRaw: row.holder_raw,
+    holderOperation: row.holder_operation as Operation,
+    detectedAt: row.detected_at,
+    resolvedAt: row.resolved_at,
+    resolution: row.resolution,
+    resolvedBy: row.resolved_by,
+  };
+}
+
+function toDecision(row: DecisionRowRaw): Decision {
+  let scopeKeys: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(row.scope_keys);
+    if (Array.isArray(parsed)) scopeKeys = parsed.map((k) => String(k));
+  } catch {
+    scopeKeys = [];
+  }
+  return {
+    id: row.id,
+    title: row.title,
+    body: row.body,
+    scopeKeys,
+    authorAgent: row.author_agent,
+    supersedes: row.supersedes,
+    createdAt: row.created_at,
+  };
+}
+
+interface MissionBody {
+  goal: string;
+  constraints: string[];
+  nonGoals: string[];
+}
+
+function parseMissionBody(body: string): MissionBody {
+  try {
+    const parsed = JSON.parse(body) as Partial<MissionBody>;
+    return {
+      goal: typeof parsed.goal === 'string' ? parsed.goal : '',
+      constraints: Array.isArray(parsed.constraints) ? parsed.constraints.map(String) : [],
+      nonGoals: Array.isArray(parsed.nonGoals) ? parsed.nonGoals.map(String) : [],
+    };
+  } catch {
+    // A mission written by hand into the ledger: treat the whole body as goal.
+    return { goal: body, constraints: [], nonGoals: [] };
+  }
+}
+
+export class Ledger {
+  readonly db: Database.Database;
+  readonly path: string;
+
+  constructor(dbPath: string) {
+    this.path = dbPath;
+    this.db = new Database(dbPath);
+    this.db.pragma('foreign_keys = ON');
+    if (dbPath !== ':memory:') {
+      this.db.pragma('journal_mode = WAL');
+    }
+    this.db.pragma('busy_timeout = 5000');
+    this.db.exec(schemaSql());
+  }
+
+  // ---------------------------------------------------------------- events
+
+  /**
+   * Appends to the audit log. The events table is append-only — the schema
+   * carries triggers that abort any UPDATE or DELETE against it.
+   */
+  appendEvent(actor: string, type: EventType | string, payload: unknown): number {
+    const info = this.db
+      .prepare('INSERT INTO events (at, actor, type, payload) VALUES (?, ?, ?, ?)')
+      .run(Date.now(), actor, type, JSON.stringify(payload ?? null));
+    return Number(info.lastInsertRowid);
+  }
+
+  events(sinceSeq = 0): EventRow[] {
+    const rows = this.db
+      .prepare('SELECT seq, at, actor, type, payload FROM events WHERE seq > ? ORDER BY seq ASC')
+      .all(sinceSeq) as Array<{
+      seq: number;
+      at: number;
+      actor: string;
+      type: string;
+      payload: string;
+    }>;
+    return rows.map((r) => {
+      let payload: unknown = null;
+      try {
+        payload = JSON.parse(r.payload);
+      } catch {
+        payload = r.payload;
+      }
+      return { seq: r.seq, at: r.at, actor: r.actor, type: r.type, payload };
+    });
+  }
+
+  // ---------------------------------------------------------------- agents
+
+  registerAgent(input: { name: string; model?: string; worktreePath?: string }): Agent {
+    const now = Date.now();
+    const agent: Agent = {
+      id: randomUUID(),
+      name: input.name,
+      model: input.model ?? null,
+      worktreePath: input.worktreePath ?? null,
+      registeredAt: now,
+      lastSeenAt: now,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO agents (id, name, model, worktree_path, registered_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(agent.id, agent.name, agent.model, agent.worktreePath, now, now);
+    this.appendEvent(agent.id, 'agent.registered', {
+      name: agent.name,
+      model: agent.model,
+      worktreePath: agent.worktreePath,
+    });
+    return agent;
+  }
+
+  touchAgent(agentId: string): void {
+    this.db.prepare('UPDATE agents SET last_seen_at = ? WHERE id = ?').run(Date.now(), agentId);
+  }
+
+  getAgent(agentId: string): Agent | null {
+    const row = this.db.prepare('SELECT * FROM agents WHERE id = ?').get(agentId) as
+      | AgentRowRaw
+      | undefined;
+    return row ? toAgent(row) : null;
+  }
+
+  agents(): Agent[] {
+    const rows = this.db
+      .prepare('SELECT * FROM agents ORDER BY registered_at ASC')
+      .all() as AgentRowRaw[];
+    return rows.map(toAgent);
+  }
+
+  // -------------------------------------------------------- intents, scopes
+
+  createIntent(input: {
+    agentId: string;
+    task?: string;
+    summary: string;
+    scopes: readonly Scope[];
+    status?: IntentStatus;
+  }): Intent {
+    const now = Date.now();
+    const id = randomUUID();
+    const status: IntentStatus = input.status ?? 'open';
+
+    const insertIntent = this.db.prepare(
+      `INSERT INTO intents (id, agent_id, task, summary, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const insertScope = this.db.prepare(
+      `INSERT INTO intent_scopes (id, intent_id, raw, kind, key, norm_key, operation, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+
+    this.db.transaction(() => {
+      insertIntent.run(id, input.agentId, input.task ?? null, input.summary, status, now, now);
+      for (const scope of input.scopes) {
+        insertScope.run(
+          randomUUID(),
+          id,
+          scope.raw,
+          scope.kind,
+          scope.key,
+          scope.normKey,
+          scope.operation,
+          now,
+        );
+      }
+    })();
+
+    this.appendEvent(input.agentId, 'intent.declared', {
+      intentId: id,
+      task: input.task ?? null,
+      summary: input.summary,
+      status,
+      scopes: input.scopes.map((s) => s.raw),
+    });
+    this.touchAgent(input.agentId);
+
+    return {
+      id,
+      agentId: input.agentId,
+      task: input.task ?? null,
+      summary: input.summary,
+      status,
+      createdAt: now,
+      updatedAt: now,
+      scopes: input.scopes.map((s) => ({ ...s })),
+    };
+  }
+
+  setIntentStatus(intentId: string, status: IntentStatus): void {
+    const row = this.db.prepare('SELECT agent_id FROM intents WHERE id = ?').get(intentId) as
+      | { agent_id: string }
+      | undefined;
+    this.db
+      .prepare('UPDATE intents SET status = ?, updated_at = ? WHERE id = ?')
+      .run(status, Date.now(), intentId);
+    this.appendEvent(row?.agent_id ?? 'system', status === 'done' ? 'intent.done' : 'intent.status', {
+      intentId,
+      status,
+    });
+  }
+
+  getIntent(intentId: string): Intent | null {
+    const row = this.db.prepare('SELECT * FROM intents WHERE id = ?').get(intentId) as
+      | IntentRowRaw
+      | undefined;
+    if (!row) return null;
+    return { ...this.#intentFromRow(row) };
+  }
+
+  #intentFromRow(row: IntentRowRaw): Intent {
+    const scopes = (
+      this.db
+        .prepare(
+          'SELECT raw, kind, key, norm_key, operation FROM intent_scopes WHERE intent_id = ? ORDER BY created_at ASC',
+        )
+        .all(row.id) as ScopeRowRaw[]
+    ).map(toScope);
+    return {
+      id: row.id,
+      agentId: row.agent_id,
+      task: row.task,
+      summary: row.summary,
+      status: row.status,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      scopes: scopes.map((s) => ({ ...s })),
+    };
+  }
+
+  openIntents(): Intent[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM intents WHERE status IN ('open', 'blocked', 'warned') ORDER BY created_at ASC",
+      )
+      .all() as IntentRowRaw[];
+    return rows.map((r) => this.#intentFromRow(r));
+  }
+
+  /** Open intents that declared one of these scopes, whether claimed or not. */
+  pendingIntentsFor(normKey: string): Intent[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT i.* FROM intents i
+         JOIN intent_scopes s ON s.intent_id = i.id
+         WHERE s.norm_key = ? AND i.status IN ('open', 'blocked', 'warned')
+         ORDER BY i.created_at ASC`,
+      )
+      .all(normKey) as IntentRowRaw[];
+    return rows.map((r) => this.#intentFromRow(r));
+  }
+
+  // ---------------------------------------------------------------- claims
+
+  /**
+   * Grants leases over `scopes`, atomically. Two agents racing for the same
+   * scope: exactly one is told `claimed`, the other `denied`. Enforced by the
+   * partial unique index on claims(norm_key) WHERE status = 'held', so the
+   * guarantee holds across processes, not just within one.
+   */
+  grantClaims(input: {
+    agentId: string;
+    intentId: string;
+    scopes: readonly Scope[];
+    leaseSeconds?: number;
+  }): GrantResult {
+    const leaseSeconds = input.leaseSeconds ?? DEFAULT_LEASE_SECONDS;
+
+    const result = this.db.transaction((): { claimed: ClaimRow[]; denied: DeniedClaim[] } => {
+      const now = Date.now();
+      // Reap inside the same transaction, so a lease that lapsed a moment ago
+      // cannot deny a claim that is about to be granted.
+      this.#expireStaleLeases(now);
+
+      const expiresAt = now + leaseSeconds * 1000;
+      const claimed: ClaimRow[] = [];
+      const denied: DeniedClaim[] = [];
+
+      const findHeld = this.db.prepare(
+        `SELECT c.*, a.name AS agent_name FROM claims c
+         LEFT JOIN agents a ON a.id = c.agent_id
+         WHERE c.norm_key = ? AND c.status = 'held'`,
+      );
+      const refresh = this.db.prepare(
+        'UPDATE claims SET expires_at = ?, operation = ?, raw = ? WHERE id = ?',
+      );
+      const insert = this.db.prepare(
+        `INSERT INTO claims
+           (id, agent_id, intent_id, raw, kind, key, norm_key, operation, status, granted_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?)`,
+      );
+
+      for (const scope of input.scopes) {
+        const existing = findHeld.get(scope.normKey) as
+          | (ClaimRowRaw & { agent_name: string | null })
+          | undefined;
+
+        if (existing && existing.agent_id !== input.agentId) {
+          denied.push({
+            scope: scope.raw,
+            holder: existing.agent_name ?? existing.agent_id,
+            holderAgentId: existing.agent_id,
+            expiresAt: existing.expires_at,
+          });
+          continue;
+        }
+
+        if (existing) {
+          // Same agent re-claiming: extend rather than duplicate.
+          refresh.run(expiresAt, scope.operation, scope.raw, existing.id);
+          claimed.push(
+            toClaim({ ...existing, expires_at: expiresAt, operation: scope.operation, raw: scope.raw }),
+          );
+          continue;
+        }
+
+        const id = randomUUID();
+        try {
+          insert.run(
+            id,
+            input.agentId,
+            input.intentId,
+            scope.raw,
+            scope.kind,
+            scope.key,
+            scope.normKey,
+            scope.operation,
+            now,
+            expiresAt,
+          );
+        } catch (err) {
+          // Lost the race against another connection: the unique index fired.
+          const winner = findHeld.get(scope.normKey) as
+            | (ClaimRowRaw & { agent_name: string | null })
+            | undefined;
+          if (!winner) throw err;
+          denied.push({
+            scope: scope.raw,
+            holder: winner.agent_name ?? winner.agent_id,
+            holderAgentId: winner.agent_id,
+            expiresAt: winner.expires_at,
+          });
+          continue;
+        }
+
+        claimed.push({
+          id,
+          agentId: input.agentId,
+          intentId: input.intentId,
+          raw: scope.raw,
+          kind: scope.kind,
+          key: scope.key,
+          normKey: scope.normKey,
+          operation: scope.operation,
+          status: 'held',
+          grantedAt: now,
+          expiresAt,
+          releasedAt: null,
+        });
+      }
+
+      return { claimed, denied };
+    })();
+
+    if (result.claimed.length > 0) {
+      this.appendEvent(input.agentId, 'claim.granted', {
+        intentId: input.intentId,
+        leaseSeconds,
+        scopes: result.claimed.map((c) => c.raw),
+        expiresAt: result.claimed[0]?.expiresAt,
+      });
+    }
+    if (result.denied.length > 0) {
+      this.appendEvent(input.agentId, 'claim.denied', {
+        intentId: input.intentId,
+        denied: result.denied,
+      });
+    }
+    this.touchAgent(input.agentId);
+
+    return result;
+  }
+
+  /** Releases every held claim of an intent. Returns the raw scope strings. */
+  releaseClaims(intentId: string): string[] {
+    const released = this.db.transaction((): ClaimRowRaw[] => {
+      const rows = this.db
+        .prepare("SELECT * FROM claims WHERE intent_id = ? AND status = 'held'")
+        .all(intentId) as ClaimRowRaw[];
+      if (rows.length > 0) {
+        this.db
+          .prepare(
+            "UPDATE claims SET status = 'released', released_at = ? WHERE intent_id = ? AND status = 'held'",
+          )
+          .run(Date.now(), intentId);
+      }
+      return rows;
+    })();
+
+    if (released.length > 0) {
+      this.appendEvent(released[0]!.agent_id, 'claim.released', {
+        intentId,
+        scopes: released.map((r) => r.raw),
+      });
+    }
+    return released.map((r) => r.raw);
+  }
+
+  #expireStaleLeases(now: number): ClaimRowRaw[] {
+    const stale = this.db
+      .prepare("SELECT * FROM claims WHERE status = 'held' AND expires_at <= ?")
+      .all(now) as ClaimRowRaw[];
+    if (stale.length === 0) return stale;
+    this.db
+      .prepare("UPDATE claims SET status = 'expired' WHERE status = 'held' AND expires_at <= ?")
+      .run(now);
+    return stale;
+  }
+
+  /**
+   * Flips lapsed leases from held to expired and records each one.
+   * Called at the start of every read that affects a verdict, which is why
+   * expiry needs no background timer — and why a crashed agent cannot wedge
+   * the repository.
+   */
+  expireStaleLeases(now: number = Date.now()): number {
+    const stale = this.db.transaction(() => this.#expireStaleLeases(now))();
+    for (const row of stale) {
+      this.appendEvent(row.agent_id, 'claim.expired', {
+        claimId: row.id,
+        intentId: row.intent_id,
+        scope: row.raw,
+        grantedAt: row.granted_at,
+        expiresAt: row.expires_at,
+      });
+    }
+    return stale.length;
+  }
+
+  // ----------------------------------------------------------------- reads
+
+  /**
+   * Scopes that bear on a verdict: everything currently held, plus leases that
+   * lapsed recently enough to be worth a warning.
+   */
+  activeScopes(opts: { excludeAgentId?: string; now?: number; graceMs?: number } = {}): HeldScope[] {
+    const now = opts.now ?? Date.now();
+    this.expireStaleLeases(now);
+    const graceMs = opts.graceMs ?? EXPIRED_GRACE_MS;
+
+    const rows = this.db
+      .prepare(
+        `SELECT c.*, a.name AS agent_name, i.summary AS intent_summary
+         FROM claims c
+         LEFT JOIN agents a ON a.id = c.agent_id
+         LEFT JOIN intents i ON i.id = c.intent_id
+         WHERE (c.status = 'held')
+            OR (c.status = 'expired' AND c.expires_at >= ?)
+         ORDER BY c.granted_at ASC`,
+      )
+      .all(now - graceMs) as HeldScopeRowRaw[];
+
+    return rows
+      .filter((r) => opts.excludeAgentId === undefined || r.agent_id !== opts.excludeAgentId)
+      .map(toHeldScope);
+  }
+
+  /** Who holds this exact scope right now. */
+  scopeHolders(normKey: string, now: number = Date.now()): HeldScope[] {
+    this.expireStaleLeases(now);
+    const rows = this.db
+      .prepare(
+        `SELECT c.*, a.name AS agent_name, i.summary AS intent_summary
+         FROM claims c
+         LEFT JOIN agents a ON a.id = c.agent_id
+         LEFT JOIN intents i ON i.id = c.intent_id
+         WHERE c.norm_key = ? AND c.status = 'held'
+         ORDER BY c.granted_at ASC`,
+      )
+      .all(normKey) as HeldScopeRowRaw[];
+    return rows.map(toHeldScope);
+  }
+
+  /** Every held claim covering any of these keys, for the guard hook. */
+  heldFor(normKeys: readonly string[], now: number = Date.now()): HeldScope[] {
+    if (normKeys.length === 0) return [];
+    this.expireStaleLeases(now);
+    const placeholders = normKeys.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT c.*, a.name AS agent_name, i.summary AS intent_summary
+         FROM claims c
+         LEFT JOIN agents a ON a.id = c.agent_id
+         LEFT JOIN intents i ON i.id = c.intent_id
+         WHERE c.norm_key IN (${placeholders}) AND c.status = 'held'`,
+      )
+      .all(...normKeys) as HeldScopeRowRaw[];
+    return rows.map(toHeldScope);
+  }
+
+  status(now: number = Date.now()): LedgerStatus {
+    this.expireStaleLeases(now);
+    const heldScopes = this.activeScopes({ now }).filter((s) => s.status === 'held');
+    const openIntents = this.openIntents();
+    const agents = this.agents().map((a) => ({
+      ...a,
+      heldScopes: heldScopes.filter((s) => s.agentId === a.id).length,
+      openIntents: openIntents.filter((i) => i.agentId === a.id).length,
+    }));
+
+    return {
+      agents,
+      openIntents,
+      heldScopes,
+      openConflicts: this.openConflicts(),
+      expiringSoon: heldScopes.filter((s) => s.expiresAt - now <= EXPIRING_SOON_MS),
+      mission: this.getMission(),
+      now,
+    };
+  }
+
+  // ------------------------------------------------------------- conflicts
+
+  recordConflict(c: Conflict, incomingAgentId: string, incomingIntentId: string | null): string {
+    const id = randomUUID();
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO conflicts
+           (id, norm_key, verdict, rule, reason,
+            incoming_agent_id, incoming_intent_id, incoming_raw, incoming_operation,
+            holder_agent_id, holder_intent_id, holder_raw, holder_operation, detected_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        c.normKey,
+        c.verdict,
+        c.rule,
+        c.reason,
+        incomingAgentId,
+        incomingIntentId,
+        c.incoming.raw,
+        c.incoming.operation,
+        c.holder.agentId,
+        c.holder.intentId,
+        c.holder.scope.raw,
+        c.holder.scope.operation,
+        now,
+      );
+    this.appendEvent(incomingAgentId, 'conflict.detected', {
+      conflictId: id,
+      normKey: c.normKey,
+      verdict: c.verdict,
+      rule: c.rule,
+      incoming: c.incoming.raw,
+      holderAgentId: c.holder.agentId,
+      holderScope: c.holder.scope.raw,
+      intentId: incomingIntentId,
+    });
+    return id;
+  }
+
+  resolveConflict(id: string, resolution: string, resolvedBy: string): void {
+    const info = this.db
+      .prepare(
+        'UPDATE conflicts SET resolved_at = ?, resolution = ?, resolved_by = ? WHERE id = ? AND resolved_at IS NULL',
+      )
+      .run(Date.now(), resolution, resolvedBy, id);
+    if (info.changes === 0) {
+      throw new Error(`avise: no open conflict with id ${id}`);
+    }
+    this.appendEvent(resolvedBy, 'conflict.resolved', { conflictId: id, resolution });
+  }
+
+  openConflicts(): ConflictRow[] {
+    const rows = this.db
+      .prepare('SELECT * FROM conflicts WHERE resolved_at IS NULL ORDER BY detected_at ASC')
+      .all() as ConflictRowRaw[];
+    return rows.map(toConflictRow);
+  }
+
+  getConflict(id: string): ConflictRow | null {
+    const row = this.db.prepare('SELECT * FROM conflicts WHERE id = ?').get(id) as
+      | ConflictRowRaw
+      | undefined;
+    return row ? toConflictRow(row) : null;
+  }
+
+  // ------------------------------------------------------------- decisions
+
+  addDecision(input: {
+    title: string;
+    body: string;
+    scopeKeys?: readonly string[];
+    authorAgent?: string;
+    supersedes?: string;
+  }): Decision {
+    const now = Date.now();
+    const decision: Decision = {
+      id: randomUUID(),
+      title: input.title,
+      body: input.body,
+      scopeKeys: [...(input.scopeKeys ?? [])],
+      authorAgent: input.authorAgent ?? null,
+      supersedes: input.supersedes ?? null,
+      createdAt: now,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO decisions (id, title, body, scope_keys, author_agent, supersedes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        decision.id,
+        decision.title,
+        decision.body,
+        JSON.stringify(decision.scopeKeys),
+        decision.authorAgent,
+        decision.supersedes,
+        now,
+      );
+    this.appendEvent(decision.authorAgent ?? 'human', 'decision.added', {
+      decisionId: decision.id,
+      title: decision.title,
+      scopeKeys: decision.scopeKeys,
+      supersedes: decision.supersedes,
+    });
+    return decision;
+  }
+
+  /**
+   * The decisions that govern these scopes: any whose `scope_keys` overlap,
+   * excluding superseded rows and the reserved mission record.
+   */
+  decisionsFor(normKeys: readonly string[]): Decision[] {
+    if (normKeys.length === 0) return [];
+    const placeholders = normKeys.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT d.* FROM decisions d, json_each(d.scope_keys) j
+         WHERE j.value IN (${placeholders})
+           AND d.title <> ?
+           AND NOT EXISTS (SELECT 1 FROM decisions s WHERE s.supersedes = d.id)
+         ORDER BY d.created_at DESC`,
+      )
+      .all(...normKeys, MISSION_TITLE) as DecisionRowRaw[];
+    return rows.map(toDecision);
+  }
+
+  decisions(): Decision[] {
+    const rows = this.db
+      .prepare('SELECT * FROM decisions WHERE title <> ? ORDER BY created_at DESC')
+      .all(MISSION_TITLE) as DecisionRowRaw[];
+    return rows.map(toDecision);
+  }
+
+  // --------------------------------------------------------------- mission
+
+  /**
+   * Records the mission. Stored as a `decisions` row under the reserved title
+   * `__mission__`; a new mission supersedes the old one rather than
+   * overwriting it, so the history is always recoverable.
+   *
+   * avise only *holds* this. It never generates, decomposes or assigns work,
+   * and no verdict may ever depend on the text — see docs/decisions.md.
+   */
+  setMission(input: {
+    goal: string;
+    constraints?: readonly string[];
+    nonGoals?: readonly string[];
+    author?: string;
+  }): Decision {
+    const previous = this.#missionRow();
+    const body: MissionBody = {
+      goal: input.goal,
+      constraints: [...(input.constraints ?? [])],
+      nonGoals: [...(input.nonGoals ?? [])],
+    };
+    const decision = this.addDecision({
+      title: MISSION_TITLE,
+      body: JSON.stringify(body),
+      scopeKeys: [],
+      ...(input.author !== undefined ? { authorAgent: input.author } : {}),
+      ...(previous !== null ? { supersedes: previous.id } : {}),
+    });
+    this.appendEvent(input.author ?? 'human', 'mission.set', {
+      missionId: decision.id,
+      goal: body.goal,
+      constraints: body.constraints,
+      nonGoals: body.nonGoals,
+      supersedes: previous?.id ?? null,
+    });
+    return decision;
+  }
+
+  #missionRow(): DecisionRowRaw | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM decisions d
+         WHERE d.title = ?
+           AND NOT EXISTS (SELECT 1 FROM decisions s WHERE s.supersedes = d.id)
+         ORDER BY d.created_at DESC, d.rowid DESC
+         LIMIT 1`,
+      )
+      .get(MISSION_TITLE) as DecisionRowRaw | undefined;
+    return row ?? null;
+  }
+
+  getMission(): Mission | null {
+    const row = this.#missionRow();
+    if (!row) return null;
+    const body = parseMissionBody(row.body);
+    return {
+      id: row.id,
+      goal: body.goal,
+      constraints: body.constraints,
+      nonGoals: body.nonGoals,
+      setBy: row.author_agent ?? 'human',
+      setAt: row.created_at,
+    };
+  }
+
+  /** Every mission ever set, newest first. History is never discarded. */
+  missionHistory(): Decision[] {
+    const rows = this.db
+      .prepare('SELECT * FROM decisions WHERE title = ? ORDER BY created_at DESC, rowid DESC')
+      .all(MISSION_TITLE) as DecisionRowRaw[];
+    return rows.map(toDecision);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+export function openLedger(dbPath: string): Ledger {
+  return new Ledger(dbPath);
+}
