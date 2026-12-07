@@ -39,7 +39,13 @@ jobs:
       - name: Audit live protection against git
         id: audit
         env:
-          GH_TOKEN: ${{ github.token }}
+          # Prefer a PAT with "administration: read" when one is configured.
+          # GITHUB_TOKEN cannot read repository administration settings at all
+          # (there is no permissions: key for it), so without this the audit
+          # reports token-permissions, bot-approval, sha-pinning and
+          # secret-scanning as unverified rather than checked. That is a gap,
+          # not a failure: the run still passes and still catches ruleset drift.
+          GH_TOKEN: ${{ secrets.AVISE_GOVERNANCE_TOKEN || github.token }}
         run: |
           set -o pipefail
           node scripts/github/check-governance.mjs --strict 2>&1 | tee /tmp/audit.txt && echo "drift=false" >> "$GITHUB_OUTPUT" || echo "drift=true" >> "$GITHUB_OUTPUT"

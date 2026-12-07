@@ -1123,14 +1123,43 @@ repository. Reinstall each on the organization, selecting only `avise`:
 - **Allstar** — https://github.com/apps/allstar (phase F)
 
 ```bash
-gh api "repos/$NEW/installation" --jq '.app_slug' 2>/dev/null || echo "no app installed yet"
+# Note the endpoint. repos/{owner}/{repo}/installation needs a GitHub App JWT,
+# not your user token, and answers 401 "A JSON web token could not be decoded".
+# A "|| echo no app installed yet" fallback then reports nothing installed even
+# when apps ARE installed. Ask the organization instead:
+gh api "orgs/$ORG/installations" \
+  --jq '.installations[] | {app_slug, repository_selection}'
+
+**Read `repository_selection` carefully.** `all` means every repository in the
+organization. `selected` means specific ones—and an app installed on the
+organization but not granted this repository produces no check at all, silently.
+There is no error to notice; the check simply never appears on a pull request.
+
+Verify per repository by looking for the check itself, which is the only
+reliable signal:
+
+```bash
+gh pr list --repo "$NEW" --json number,statusCheckRollup \
+  --jq '.[] | "PR \(.number): " + ([.statusCheckRollup[].name] | join(", "))'
+```
+
+If you installed the DCO app and `DCO` is absent from that list, it is installed
+on the organization without access to this repository. Fix it at
+`https://github.com/organizations/$ORG/settings/installations` → the app
+→ **Repository access**.
+
 ```
 
 ## Step 48 — Verify webhooks
 
 ```bash
 gh api "repos/$NEW/hooks" --jq '.[] | {url: .config.url, active}'
-cd ../avise-migration && jq '.[] | .config.url' before-hooks.json; cd -
+# Only if you took the step 9 inventory. If you skipped it there is nothing to
+# compare against, and that is the answer—do not read a missing directory as
+# "there were no webhooks before".
+[ -f ../avise-migration/before-hooks.json ] \
+  && jq '.[] | .config.url' ../avise-migration/before-hooks.json \
+  || echo "no step 9 inventory: compare by hand, or accept the gap"
 ```
 
 If the before list had entries the after list does not, re-add them.
@@ -1174,13 +1203,41 @@ of these **must** fail.
 
 ```bash
 git switch main && git pull
-echo "# t" >> README.md && git commit -am "test: direct push" && git push origin main
+# Stop if anything is uncommitted. "git commit -am" below would sweep unrelated
+# work into the test commit, and "git reset --hard" would then destroy it.
+git status --porcelain          # must print nothing; stash first if it does
+
+# An empty commit touches no files, so a mistake here costs nothing.
+git commit --allow-empty -m "test: direct push"
+git push origin main            # must be REFUSED: GH013, rule violations
 git reset --hard origin/main
 git push --force origin main
 git push origin --delete main
 ```
 
-If any succeeded, the rulesets did not apply. Go back to step 50.
+**What a pass looks like.** All three refused, the first with:
+
+```
+remote: error: GH013: Repository rule violations found for refs/heads/main.
+remote:   - 3 of 3 required status checks are expected.
+remote:   - Changes must be made through a pull request.
+! [remote rejected] main -> main (push declined due to repository rule violations)
+```
+
+Two independent reasons, either sufficient on its own. Note that **you** are
+refused, as the owner: `main: integrity` has `bypass_actors: []`, so those rules
+apply to nobody at all. The review rule is the one carrying an admin bypass, and
+step 62 removes it once a second maintainer exists.
+
+Branch deletion is refused twice over—by the `deletion` rule, and by GitHub
+declining to delete a default branch regardless.
+
+If any succeeded, the rulesets did not apply. Go back to step 50, and check
+`enforcement` is `active` rather than `evaluate`:
+
+```bash
+gh api "repos/$NEW/rulesets" --jq '.[] | {name, enforcement}'
+```
 
 ---
 
@@ -1948,7 +2005,13 @@ Four minutes, and the only way to know protection actually holds.
 ```bash
 # Must all fail:
 git switch main && git pull
-echo "# t" >> README.md && git commit -am "test: direct push" && git push origin main
+# Stop if anything is uncommitted. "git commit -am" below would sweep unrelated
+# work into the test commit, and "git reset --hard" would then destroy it.
+git status --porcelain          # must print nothing; stash first if it does
+
+# An empty commit touches no files, so a mistake here costs nothing.
+git commit --allow-empty -m "test: direct push"
+git push origin main            # must be REFUSED: GH013, rule violations
 git reset --hard origin/main
 git push --force origin main
 git push origin --delete main

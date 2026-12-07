@@ -183,6 +183,73 @@ the same normalization to the native path it receives from a hook. Case is
 preserved: lowercasing paths would collide two genuinely different files on a
 case-sensitive filesystem.
 
+## 17. Contributions are taken under DCO, not a CLA
+
+avise is Apache-2.0, and contributors keep their own copyright. The project
+takes a **Developer Certificate of Origin** sign-off (`git commit -s`), not a
+Contributor License Agreement.
+
+**What this gives up, precisely.** A CLA assigns the project rights over
+contributions, and the one thing those rights buy is the ability to relicense
+avise itself{EM}to BSL, to SSPL, or to closed. Under DCO that is not possible
+without the agreement of every contributor. Every well-known relicensing
+(MongoDB, Elastic, HashiCorp, Redis) was carried out under a CLA; that is the
+mechanism, not a coincidence. This decision gives up that option.
+
+**What it does not give up.** Apache-2.0 is permissive and has no network
+clause, so nothing here prevents Vivedly Labs Inc. from running avise as the
+backend of a commercial SaaS, selling a hosted or enterprise product built on
+it, keeping that product's source closed, or being acquired. A CLA would add
+nothing to any of those. See decision 18 for where that line falls.
+
+**Why DCO anyway.**
+
+1. The relicensing threat only exists after significant adoption and revenue
+   worth defending. Optimising for it now trades real contributors against a
+   scenario that requires a great deal to go right first.
+2. Preventing others from hosting avise would need copyleft *and* a CLA, and
+   AGPL-class terms would destroy the adoption that makes the project worth
+   open-sourcing{EM}particularly for a tool asking to sit in the path of agents
+   writing to a repository.
+3. The project states that it is free software permanently. Giving up the
+   option is what makes that statement mean anything; holding a CLA while
+   promising not to use it is read, correctly, as keeping the door open.
+4. DCO is one `-s` flag. A CLA is a legal document, a bot and a click-through,
+   and it measurably reduces contribution.
+
+**Revisit only if both of these are true:** avise is being resold as a managed
+service by a provider larger than us, **and** there is revenue to protect.
+Anything less and the answer stays DCO. Note the door closes gradually rather
+than at once: permission from three contributors is three emails, and the cost
+of this decision is bounded by how much outside code lands before any such
+change. A CLA may be required for *future* contributions at any time; what can
+never be done is retroactively relicensing what came before.
+
+## 18. The open core is the referee; the product is everything above it
+
+Written down because this is the line that erodes quietly once there is revenue
+pressure, and because decision 17 depends on it.
+
+`packages/core` imports nothing from the filesystem, the network or a database.
+`better-sqlite3` lives only in `packages/ledger`. `packages/server` depends on
+the `LedgerBackend` interface, with `backend/local.ts` as the SQLite
+implementation behind `createBackend(config)`. That seam is the commercial
+boundary as well as the architectural one{EM}a hosted, multi-tenant backend is a
+sibling of `local.ts` and does not have to be in this repository.
+
+| Open, Apache-2.0, DCO | Closed, commercial |
+| --- | --- |
+| the deterministic referee | orchestration and planning |
+| the `LedgerBackend` interface | hosted multi-tenant backend |
+| the local SQLite implementation | auth, billing, dashboard, retention |
+| the 8 tools, 7 scope kinds, 6 operations | everything above the API |
+
+**The risk is not licensing, it is decision 1.** A commercial layer will want to
+generate, decompose and assign work, because that is where the money appears to
+be. The moment orchestration enters avise, the determinism guarantee goes, and
+with it the only reason to trust the referee. A product may orchestrate as much
+as it likes **as a client of** avise. It may not do so inside it.
+
 ---
 
 ## Deliberately not built in v0.1
