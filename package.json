@@ -17,8 +17,9 @@
     "lint": "node scripts/check-core-purity.mjs"
   },
   "devDependencies": {
-    "typescript": "^7.0.2",
-    "@types/node": "^22.10.2"
+    "@types/node": "^22.10.2",
+    "fast-check": "4.11.0",
+    "typescript": "^7.0.2"
   },
   "allowScripts": {
     "better-sqlite3@12.11.1": true

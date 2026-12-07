@@ -4,11 +4,35 @@
 
 Please do not open a public issue for a security problem.
 
-Report it through GitHub's private vulnerability reporting, at
-**Security → Report a vulnerability** on this repository. That opens a private
-thread with the maintainers.
+**Preferred:** GitHub's private vulnerability reporting, at
+<https://github.com/vivedly-labs/avise/security/advisories/new>. That opens a
+private thread with the maintainers and is the only channel that keeps the
+report confidential while it is being fixed.
 
-Expect an acknowledgement within three days, and an assessment within a week.
+You do not need to be a contributor, and you do not need an account on
+anything other than GitHub. If you cannot use GitHub at all, open a thread in
+[Discussions](https://github.com/vivedly-labs/avise/discussions) saying only
+that you have a security report and nothing further; a maintainer will arrange
+a private channel before you share any detail.
+
+### What to expect, and when
+
+| | |
+| --- | --- |
+| Acknowledgement | within **3 days** |
+| Initial assessment | within **7 days** |
+| Fix or a dated plan | within **30 days** for high severity |
+| Public disclosure | by agreement, and by default **90 days** after the report |
+
+If we miss those windows, you are free to disclose. A deadline that only binds
+the reporter is not a disclosure policy.
+
+We do not operate a bug bounty and cannot pay for reports. We will credit you
+in the advisory and the release notes unless you ask us not to.
+
+Further reading on the process this follows:
+[GitHub's coordinated disclosure guidance](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/about-coordinated-disclosure-of-security-vulnerabilities)
+and the [CERT Guide to Coordinated Vulnerability Disclosure](https://certcc.github.io/CERT-Guide-to-CVD/).
 
 ## What is in scope
 
