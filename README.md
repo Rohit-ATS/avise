@@ -196,3 +196,23 @@ the latest commit.
 - [`docs/org-migration-runbook.md`](docs/org-migration-runbook.md) — moving to a
   GitHub organization, licensing, and publishing
 - [`SECURITY.md`](SECURITY.md) — reporting a vulnerability, and what is in scope
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
+
+Contributions are accepted under the [Developer Certificate of
+Origin](https://developercertificate.org/): contributors keep their copyright,
+and the project cannot be relicensed without their agreement. Sign commits with
+`git commit -s`.
+
+Copyright 2026 Vivedly Labs Inc. and the avise contributors.
+
+## Who maintains this
+
+One person, today. Every change still goes through a pull request with CI,
+linear history, signed-off commits and the policy checks in
+[`docs/governance.md`](docs/governance.md) — but there is no second reviewer, so
+nobody reads the code before it lands. OpenSSF Scorecard scores Code-Review low
+here, and that is accurate rather than unfair. If that matters for your use,
+pin a commit you have read.
