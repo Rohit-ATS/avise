@@ -1,0 +1,47 @@
+# Every change says which issue it is for, so that "what changed and why" is
+# written down somewhere that outlives a pull request title.
+#
+# This is a REQUIRED status check, which dictates the shape below: the job must
+# always run and always report. There is deliberately no job-level `if:`. A
+# skipped job leaves a required check permanently "expected", and the pull
+# request can then never merge — so every exemption (bots, release branches,
+# the no-issue-needed label) is decided inside the script, which exits 0 for
+# them.
+name: issue-link
+
+on:
+  pull_request:
+    # `edited` is the important one: it is how someone fixes a missing link
+    # without pushing a commit. `labeled`/`unlabeled` make the exemption
+    # labels take effect without a rerun.
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-link-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: issue-link
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read          # to confirm the linked issue exists and is open
+      pull-requests: read   # to tell an issue from a pull request
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Check that a pull request names its issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/github/check-issue-link.mjs

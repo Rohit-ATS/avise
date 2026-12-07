@@ -1,0 +1,76 @@
+# File an issue for each real security finding, so a finding becomes work
+# somebody can claim instead of a number on a tab nobody opens.
+#
+# Runs daily, and on demand. Dry run is the default for the manual trigger, so
+# you can see what it would file before it files anything.
+#
+# This does not duplicate Dependabot's pull requests: those fix a version, this
+# records the decision. A finding with no patch available, or one you decide not
+# to take, has no pull request and would otherwise leave no trace.
+name: security-issues
+
+on:
+  schedule:
+    - cron: '41 7 * * 1-5'    # weekday mornings UTC, after ai-triage
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'List what would be filed instead of filing it'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-issues
+  cancel-in-progress: false
+
+jobs:
+  file:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write             # file and close issues
+      security-events: read     # code scanning alerts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      # Dependabot alerts need `security_events: read`, which the default token
+      # can be granted, but the endpoint has refused repository-scoped tokens
+      # before now. The script treats a 403 as "not checked" rather than
+      # "nothing found", so a token problem cannot read as an all-clear — and
+      # cannot close existing issues either.
+      - name: File issues for open security findings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AVISE_REPO: ${{ github.repository }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "false" ] || [ "${{ github.event_name }}" = "schedule" ]; then
+            node scripts/github/alerts-to-issues.mjs --apply | tee out.txt
+          else
+            node scripts/github/alerts-to-issues.mjs | tee out.txt
+          fi
+          {
+            echo '### security-issues'
+            echo '```'
+            cat out.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # A token that cannot read the alerts is a silent failure: the job goes
+      # green having checked nothing. Make that visible in the run.
+      - name: Warn if anything could not be checked
+        if: always()
+        run: |
+          if grep -q 'Could not check:' out.txt 2>/dev/null; then
+            echo "::warning::some alert sources were unreadable; see the job summary"
+          fi
