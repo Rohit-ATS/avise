@@ -20,9 +20,13 @@ export const RELAY_RPC_PREFIX = '/backend/';
  * - `join`   enrolment: the server's join token, and *not* an agent token. An
  *            enrolled agent must not be able to mint further identities.
  * - `agent`  ordinary work: the per-agent token `register_agent` returned.
+ * - `any`    either credential, provided it is a real one. Only `now`, which
+ *            is neither enrolment nor an agent action: the relay's clock is
+ *            not secret, and `avise doctor` has to be able to measure skew
+ *            while holding nothing but the join token.
  * - `never`  not exposed. See the note on credential methods below.
  */
-export type Exposure = 'join' | 'agent' | 'never';
+export type Exposure = 'join' | 'agent' | 'any' | 'never';
 
 /**
  * Where an agent identity appears in a call's arguments, so the relay can
@@ -82,7 +86,7 @@ const CREDENTIAL_STORE_NOTE =
 
 export const WIRE_METHODS: Readonly<Record<string, WireMethod>> = Object.freeze({
   // --- clock
-  now: { exposure: 'agent', readOnly: true },
+  now: { exposure: 'any', readOnly: true },
 
   // --- enrolment, join token only
   registerAgent: { exposure: 'join', readOnly: false },

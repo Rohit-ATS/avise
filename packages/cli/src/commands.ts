@@ -4,6 +4,7 @@ import { loadPolicy, resolvePaths, type Policy } from '@avise/server';
 import { join, resolve } from 'node:path';
 import { detectAgents } from './detect.js';
 import { fileExists, readText, toRepoRelativePosix } from './fsutil.js';
+import type { RelayDiagnosis } from './relay-doctor.js';
 
 /**
  * The read and write commands other than `init`. Each returns text plus an
@@ -260,6 +261,20 @@ export interface DoctorOptions {
   cwd?: string;
   db?: string;
   home?: string;
+  /**
+   * Set when a relay is configured, which changes what `doctor` is reporting
+   * on. There is no local ledger in relay-client mode and there is not
+   * supposed to be, so the ledger checks are replaced by `checks` — the
+   * reachability, auth and skew probes from `relay-doctor.ts`.
+   *
+   * The probes are passed in already run rather than performed here, so
+   * `doctor` stays synchronous and testable without a socket. `bin.ts` runs
+   * them, because that is where the network belongs.
+   */
+  relay?: {
+    url: string;
+    checks: readonly RelayDiagnosis[];
+  };
 }
 
 /** Two paths naming the same file, allowing for separator and case differences. */
@@ -338,8 +353,14 @@ export function doctor(
     found.push({ level: 'ok', what: `repository root: ${paths.repoRoot}` });
   }
 
-  // --- ledger
-  if (ledgerError !== null || ledger === null) {
+  // --- ledger, or the relay that stands in for it
+  if (opts.relay !== undefined) {
+    found.push({
+      level: 'ok',
+      what: `no local ledger: coordinating through the relay at ${opts.relay.url}`,
+    });
+    found.push(...opts.relay.checks);
+  } else if (ledgerError !== null || ledger === null) {
     found.push({
       level: 'error',
       what: `ledger at ${paths.dbPath} could not be opened: ${ledgerError ?? 'unknown error'}`,
@@ -404,6 +425,10 @@ export function doctor(
 
   // --- agent configs
   const detected = detectAgents(paths.repoRoot, opts.home);
+  // In relay mode the config points at `avise mcp --relay`, not at a ledger
+  // path, so the "points at a different ledger" check below has nothing to
+  // compare and would warn on a correct setup.
+  const checkLedgerPath = opts.relay === undefined;
   if (detected.length === 0) {
     found.push({
       level: 'warn',
@@ -430,7 +455,7 @@ export function doctor(
       });
       continue;
     }
-    if (!configuredLedgerMatches(text, agent.configFormat, paths.dbPath)) {
+    if (checkLedgerPath && !configuredLedgerMatches(text, agent.configFormat, paths.dbPath)) {
       found.push({
         level: 'warn',
         what: `${agent.configPath} points at a different ledger than this one (${paths.dbPath})`,

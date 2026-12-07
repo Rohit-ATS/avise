@@ -50,6 +50,7 @@ export {
   type BearerResult,
 } from './auth.js';
 export { createRequestHandler, establishJoinToken, readBody } from './http.js';
+export { exposureWarning, isExposedHost } from './bind.js';
 export { SERVER_INSTRUCTIONS, TOOL_SPECS, type ToolSpec } from './descriptions.js';
 export {
   DEFAULT_POLICY,

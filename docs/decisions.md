@@ -445,6 +445,16 @@ precisely the property `auth.ts` exists to guarantee against. So:
    mouth — words every other agent then reads in a conflict message as that
    agent's plan.
 
+**One exception to the two credentials, added deliberately.** `now` is marked
+`any`: either a real agent token or the join token is accepted. It is neither
+enrolment nor an agent action, the relay's clock is not secret, and
+`avise doctor` has to be able to measure skew while holding nothing but the
+join token — which is all an operator has before any agent has enrolled. It
+names no agent, so there is nothing to bind and nothing to impersonate. A token
+that is neither credential is still refused, and refused in those terms rather
+than being told it "requires the join token", which would send the reader after
+the wrong secret.
+
 **Why the check is split across two files.** `checkAuth` stays the single
 credential gate, and it stays free of ledger reads. The identity check needs
 the call's arguments and, for the intent-scoped verbs, a lookup, so it lives
@@ -492,6 +502,57 @@ this product — *the referee checked, and nobody holds this* — and an agent t
 reads it writes. Hence a test that asserts the word does not appear in the
 response, at the tool layer and again end to end in
 `test/integration/relay.test.ts`.
+
+## 25. A relay's faults are reported where they are read, and sized honestly
+
+Two diagnostics were added with the relay, and both turn on the same
+judgement: a warning is only useful if the reader can tell how much it matters.
+
+**`avise doctor --relay <url> --token <tok>`.** In relay-client mode `doctor`
+was answering for the wrong thing — inspecting a local ledger that does not
+exist and is not supposed to, while every fault that can actually occur was
+invisible to it. Three can, and they produce the same symptom from the agent's
+side (tools refusing) with entirely different fixes: the relay is unreachable,
+the token is wrong, the clocks disagree. Each is now a check with the fix
+attached, and a check that could not be run is reported as not run rather than
+as a pass. `doctor` is only worth anything if it can be trusted when quiet.
+
+Two details that are the whole value of the check rather than decoration:
+
+- **"Nothing is listening" is separated from "something is listening and it is
+  not an avise relay."** Same symptom, different fix. `/health` is
+  unauthenticated and reads no ledger, which is exactly what makes it usable
+  for this.
+- **A rejected token is named as rotation.** A relay restarted without
+  `--join-token` replaces the stored hash *by design*, so yesterday's token is
+  refused and the generic answer ("403") sends the reader looking for a
+  misconfiguration that is not there.
+
+**Clock skew is reported, and reported as not affecting verdicts.** After
+decision 22 skew cannot change a verdict: the relay stamps every lease and the
+tools time everything by the relay's clock. It is still worth surfacing — it
+makes a cross-host event log unreadable in order, it makes `claimed 12m ago`
+mean different things in different terminals, and large skew usually means
+something else is wrong with one of the hosts.
+
+But the obvious reading of a clock warning in a tool that decides who may write
+is "my verdicts may be wrong", and that is false. Frightening someone into
+reconfiguring a correct setup is a real cost, so the fix text says plainly that
+verdicts are unaffected and why, every time. Skew is measured against the
+midpoint of the round trip and the round trip is printed with it, so a reader
+can tell a measurement from a finding.
+
+**The non-loopback bind warning.** `--host 0.0.0.0` is the single step that
+turns a local tool into a network service, and it is one word on a command
+line. Refusing it would be wrong — team mode is the point of the flag — and
+requiring a confirmation flag would be noise for everyone running it correctly
+behind a proxy. So the startup banner names what is now reachable: the ledger
+through an authenticated API, the join token as the only gate, and no TLS
+anywhere. Loopback prints nothing, because a warning that fires on the common
+case is filtered out and then missed when it counts.
+
+An address the check cannot classify is treated as exposed. Over-warning costs
+a line of output; under-warning costs the thing the warning exists for.
 
 ## Deliberately not built in v0.1
 
