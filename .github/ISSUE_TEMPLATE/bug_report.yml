@@ -1,0 +1,49 @@
+name: Bug report
+description: Something behaves differently from how it is documented
+labels: [bug, needs-triage]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, and what you got instead of what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence that shows it. Commands and output beat prose.
+      placeholder: |
+        1. avise init
+        2. agent A declares MODIFY on symbol:Foo
+        3. agent B declares EXTEND on symbol:Foo
+        4. B gets block, expected warn
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: avise version or commit
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS and Node version
+      placeholder: Windows 11, Node 22.23.5
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part
+      options:
+        - 'core (the referee)'
+        - 'ledger (SQLite)'
+        - 'server (MCP)'
+        - 'cli'
+        - 'hooks'
+        - 'not sure'
+    validations:
+      required: true

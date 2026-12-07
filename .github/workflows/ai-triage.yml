@@ -1,0 +1,208 @@
+# Daily AI sweep that files issues. The design constraint is spam: an agent
+# that re-reports the same thing every morning gets muted within a week, and a
+# muted bot is worse than no bot. So three mechanical guards sit around the
+# model, none of which depend on it behaving:
+#
+#   1. The focus area is chosen by the calendar, not by the model.
+#   2. Existing fingerprints are fetched up front and handed over, so dedupe
+#      is a lookup rather than a judgement call.
+#   3. A verification step after the model counts what it filed and closes
+#      anything over the cap.
+name: ai-triage
+
+on:
+  schedule:
+    - cron: '17 6 * * 1-5'   # weekday mornings UTC; nobody triages on Sunday
+  workflow_dispatch:
+    inputs:
+      area:
+        description: 'Path to scan (blank = today''s rotation)'
+        required: false
+        type: string
+      max_issues:
+        description: 'Hard cap on issues filed in this run'
+        required: false
+        default: '2'
+        type: string
+      dry_run:
+        description: 'Write findings to the job summary instead of filing them'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-triage
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      issues: write
+    env:
+      # `secrets` is not usable in a job-level `if`, so gate at step level.
+      HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' && 'true' || 'false' }}
+      MAX_ISSUES: ${{ inputs.max_issues || '2' }}
+      DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+      LABEL: ai-triage
+    steps:
+      - name: Explain the skip if no key is configured
+        if: env.HAS_KEY != 'true'
+        run: |
+          echo "### ai-triage skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "No \`ANTHROPIC_API_KEY\` secret is set, so there is nothing to run." >> "$GITHUB_STEP_SUMMARY"
+          echo "Add one at Settings -> Secrets and variables -> Actions." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.HAS_KEY == 'true'
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # the model is asked to consider recent churn
+
+      - name: Choose today's focus area
+        if: env.HAS_KEY == 'true'
+        id: focus
+        env:
+          OVERRIDE: ${{ inputs.area }}
+        run: |
+          set -euo pipefail
+          AREAS=(
+            "packages/core"
+            "packages/ledger"
+            "packages/server"
+            "packages/cli"
+            "packages/hooks"
+            "test scripts"
+            "docs README.md"
+          )
+          if [ -n "${OVERRIDE:-}" ]; then
+            AREA="$OVERRIDE"
+          else
+            DOY=$(date -u +%j)
+            AREA="${AREAS[$((10#$DOY % ${#AREAS[@]}))]}"
+          fi
+          echo "area=$AREA" >> "$GITHUB_OUTPUT"
+          echo "Focus area for $(date -u +%F): $AREA"
+
+      - name: Collect fingerprints already on file
+        if: env.HAS_KEY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Closed issues count too: a finding that was looked at and rejected
+          # must not come back tomorrow.
+          gh issue list --label "$LABEL" --state all --limit 300 \
+            --json number,title,state,body \
+            --jq '.[] | "#\(.number) [\(.state)] \(.title)\n    \((.body // "") | capture("avise-fingerprint: (?<f>[a-z0-9:._/-]+)") .f? // "no-fingerprint")"' \
+            > /tmp/known-findings.txt || echo "(none)" > /tmp/known-findings.txt
+          echo "Known findings on file:"
+          cat /tmp/known-findings.txt
+
+      - name: Scan and file
+        if: env.HAS_KEY == 'true'
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_args: >-
+            --max-turns 40
+            --allowedTools "Read,Grep,Glob,Bash(git log:*),Bash(git diff:*),Bash(cat /tmp/known-findings.txt),Bash(gh issue create:*),Bash(gh issue list:*)"
+          prompt: |
+            You are triaging the `avise` repository: a coordination layer for
+            parallel AI coding agents. Agents declare the scopes they are about
+            to change, and a deterministic conflict matrix blocks colliding
+            plans before a write happens.
+
+            Read `README.md` and `docs/decisions.md` before anything else. They
+            define what this project refuses to do, and a finding that argues
+            against a recorded decision is not a finding.
+
+            Today's focus area: ${{ steps.focus.outputs.area }}
+            Hard cap this run: ${{ env.MAX_ISSUES }} issues.
+            Dry run: ${{ env.DRY_RUN }}
+
+            Findings already on file are in `/tmp/known-findings.txt`. Read it
+            first. Never file something whose fingerprint already appears
+            there, open or closed.
+
+            What counts as a finding, all four required:
+              1. You can point at `path/to/file.ts:LINE`.
+              2. It is wrong, not merely different from how you would write it.
+                 A real bug, a missing test for a real branch, a stated
+                 invariant the code does not actually enforce, a documented
+                 behaviour that does not match the code.
+              3. One person can fix it in one PR without a design debate.
+              4. You can state the input or sequence that makes it go wrong.
+
+            Do not file: style and formatting opinions, naming preferences,
+            "consider adding types", speculative refactors, requests for
+            dependencies, anything on the project's out-of-scope list, or
+            anything whose fix would need a new MCP tool, scope kind, or
+            operation. Filing nothing is a correct and common outcome — say so
+            in the job summary and stop.
+
+            Rank candidates by how much a user would feel the bug, keep the top
+            ${{ env.MAX_ISSUES }} at most, and discard the rest.
+
+            For each kept finding, build the issue body as:
+
+              ## What is wrong
+              <two or three sentences>
+
+              ## Where
+              `path/file.ts:LINE` — <what that line does wrong>
+
+              ## How it fails
+              <the concrete input or sequence, and the wrong result>
+
+              ## Acceptance criteria
+              - [ ] <a test that fails today and passes after the fix>
+              - [ ] `npm test` passes
+
+              <!-- avise-fingerprint: <area>:<file>:<short-slug> -->
+
+            Then, if dry run is false, file it with:
+              gh issue create --title "<title>" --body-file <file> \
+                --label "ai-triage" --label "needs-triage"
+            Add `--label "good first issue"` only when the fix is genuinely
+            under about 20 lines and needs no context beyond the issue text.
+
+            If dry run is true, file nothing. Write each candidate issue in
+            full to the job summary instead.
+
+            Finish by writing to $GITHUB_STEP_SUMMARY: the area scanned, how
+            many candidates you considered, how many you filed and why, and
+            how many you discarded as duplicates.
+
+      - name: Enforce the cap the model was asked to respect
+        if: env.HAS_KEY == 'true' && env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SINCE=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          mapfile -t FILED < <(
+            gh issue list --label "$LABEL" --state open --limit 50 \
+              --json number,createdAt \
+              --jq "[.[] | select(.createdAt > \"$SINCE\")] | sort_by(.createdAt) | .[].number"
+          )
+          echo "Filed in this window: ${#FILED[@]} (cap $MAX_ISSUES)"
+          if [ "${#FILED[@]}" -le "$MAX_ISSUES" ]; then
+            echo "Within cap."
+            exit 0
+          fi
+          echo "::warning::ai-triage filed ${#FILED[@]} issues against a cap of $MAX_ISSUES; closing the excess."
+          i=0
+          for n in "${FILED[@]}"; do
+            i=$((i + 1))
+            if [ "$i" -le "$MAX_ISSUES" ]; then continue; fi
+            gh issue close "$n" --reason "not planned" \
+              --comment "Closed automatically: the daily scan exceeded its cap of $MAX_ISSUES issues. Reopen if this one is worth keeping."
+          done

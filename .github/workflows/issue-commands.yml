@@ -1,0 +1,251 @@
+# Slash commands on issues and PRs — the small, useful slice of Kubernetes'
+# Prow bot that one repo actually needs.
+#
+# Why this is safe: `issue_comment` always runs the workflow definition from
+# the default branch, never from a PR branch, and this job never checks out
+# contributor code. A fork PR cannot alter what runs here or read a secret.
+name: commands
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  # Serialise per issue so two comments can't race on the assignee list.
+  group: commands-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    # Cheap pre-filter: no slash, no runner.
+    if: contains(github.event.comment.body, '/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const MAX_OPEN_CLAIMS = 3;   // per contributor, self-service claims
+            const WRITE = new Set(['admin', 'write', 'maintain']);
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+            const comment_id = context.payload.comment.id;
+            const author = context.payload.comment.user.login;
+            const isPR = Boolean(context.payload.issue.pull_request);
+
+            if (context.payload.comment.user.type === 'Bot') {
+              core.info('Comment is from a bot; ignoring.');
+              return;
+            }
+
+            // Only lines that *begin* with a slash count, so quoting someone
+            // else's "/assign" in a reply does not re-trigger it.
+            const commands = (context.payload.comment.body || '')
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter((line) => line.startsWith('/'))
+              .map((line) => {
+                const [verb, ...rest] = line.slice(1).split(/\s+/);
+                return { verb: verb.toLowerCase(), args: rest.filter(Boolean) };
+              });
+
+            if (commands.length === 0) return;
+
+            const react = (content) =>
+              github.rest.reactions.createForIssueComment({ owner, repo, comment_id, content })
+                .catch(() => {});
+
+            const say = (body) =>
+              github.rest.issues.createComment({ owner, repo, issue_number, body });
+
+            const permissionOf = async (username) => {
+              try {
+                const r = await github.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username });
+                return r.data.permission;
+              } catch {
+                return 'none';
+              }
+            };
+
+            const authorPerm = await permissionOf(author);
+            const authorCanWrite = WRITE.has(authorPerm);
+
+            const users = (args) =>
+              args.map((a) => a.replace(/^@/, '').trim()).filter(Boolean);
+
+            const currentAssignees = async () => {
+              const r = await github.rest.issues.get({ owner, repo, issue_number });
+              return (r.data.assignees || []).map((a) => a.login);
+            };
+
+            const openClaimCount = async (username) => {
+              const q = `repo:${owner}/${repo} is:issue is:open assignee:${username}`;
+              const r = await github.rest.search.issuesAndPullRequests({ q, per_page: 100 });
+              return r.data.total_count;
+            };
+
+            await react('eyes');
+            const notes = [];
+            let acted = false;
+
+            for (const { verb, args } of commands) {
+              switch (verb) {
+                case 'assign':
+                case 'take': {
+                  const targets = verb === 'take' || args.length === 0 ? [author] : users(args);
+                  const selfOnly = targets.length === 1 && targets[0].toLowerCase() === author.toLowerCase();
+
+                  if (!selfOnly && !authorCanWrite) {
+                    notes.push(`@${author} can only assign themselves. Comment \`/assign\` with no arguments, or ask a maintainer to assign someone else.`);
+                    break;
+                  }
+
+                  const held = await currentAssignees();
+                  if (held.length > 0 && !authorCanWrite &&
+                      !held.some((h) => h.toLowerCase() === author.toLowerCase())) {
+                    notes.push(`This is already assigned to ${held.map((h) => '@' + h).join(', ')}. If they have stalled, ask them to \`/unassign\`, or ping a maintainer.`);
+                    break;
+                  }
+
+                  if (selfOnly && !authorCanWrite) {
+                    const open = await openClaimCount(author);
+                    if (open >= MAX_OPEN_CLAIMS) {
+                      notes.push(`@${author} already has ${open} open issues assigned (limit ${MAX_OPEN_CLAIMS}). Please finish or \`/unassign\` one first — this keeps issues from being parked.`);
+                      break;
+                    }
+                  }
+
+                  await github.rest.issues.addAssignees({ owner, repo, issue_number, assignees: targets });
+
+                  // GitHub drops un-assignable users silently, so confirm from
+                  // the server rather than trusting the request.
+                  const after = await currentAssignees();
+                  const ok = targets.filter((t) => after.some((a) => a.toLowerCase() === t.toLowerCase()));
+                  const failed = targets.filter((t) => !ok.some((o) => o.toLowerCase() === t.toLowerCase()));
+
+                  if (ok.length) {
+                    acted = true;
+                    notes.push(`Assigned to ${ok.map((o) => '@' + o).join(', ')}. ${isPR ? '' : 'Open a PR that says `Fixes #' + issue_number + '` and it will close this on merge.'}`);
+                  }
+                  if (failed.length) {
+                    notes.push(`Could not assign ${failed.map((f) => '@' + f).join(', ')} — GitHub only allows assigning people with repository access or who have commented on this thread.`);
+                  }
+                  break;
+                }
+
+                case 'unassign': {
+                  const targets = args.length === 0 ? [author] : users(args);
+                  const selfOnly = targets.length === 1 && targets[0].toLowerCase() === author.toLowerCase();
+                  if (!selfOnly && !authorCanWrite) {
+                    notes.push(`@${author} can only unassign themselves.`);
+                    break;
+                  }
+                  await github.rest.issues.removeAssignees({ owner, repo, issue_number, assignees: targets });
+                  acted = true;
+                  notes.push(`Unassigned ${targets.map((t) => '@' + t).join(', ')}. Back in the pool.`);
+                  break;
+                }
+
+                case 'label':
+                case 'unlabel': {
+                  if (!authorCanWrite) {
+                    notes.push(`\`/${verb}\` is restricted to maintainers.`);
+                    break;
+                  }
+                  const names = args.join(' ').split(',').map((s) => s.trim()).filter(Boolean);
+                  if (names.length === 0) { notes.push('Usage: `/label area/server, bug`'); break; }
+                  if (verb === 'label') {
+                    await github.rest.issues.addLabels({ owner, repo, issue_number, labels: names });
+                  } else {
+                    for (const name of names) {
+                      await github.rest.issues.removeLabel({ owner, repo, issue_number, name }).catch(() => {});
+                    }
+                  }
+                  acted = true;
+                  notes.push(`${verb === 'label' ? 'Added' : 'Removed'}: ${names.join(', ')}`);
+                  break;
+                }
+
+                case 'hold': {
+                  if (!authorCanWrite) { notes.push('`/hold` is restricted to maintainers.'); break; }
+                  const cancel = args[0] === 'cancel';
+                  const name = 'do-not-merge/hold';
+                  if (cancel) {
+                    await github.rest.issues.removeLabel({ owner, repo, issue_number, name }).catch(() => {});
+                    notes.push('Hold released. The `hold-check` status will go green on the next run.');
+                  } else {
+                    await github.rest.issues.addLabels({ owner, repo, issue_number, labels: [name] });
+                    notes.push('Held. `hold-check` will fail until someone comments `/hold cancel`.');
+                  }
+                  acted = true;
+                  break;
+                }
+
+                case 'lgtm': {
+                  if (!authorCanWrite) {
+                    notes.push('`/lgtm` is advisory and restricted to maintainers. Anyone can leave a normal review comment.');
+                    break;
+                  }
+                  const cancel = args[0] === 'cancel';
+                  if (cancel) {
+                    await github.rest.issues.removeLabel({ owner, repo, issue_number, name: 'lgtm' }).catch(() => {});
+                    notes.push('`lgtm` removed.');
+                  } else {
+                    await github.rest.issues.addLabels({ owner, repo, issue_number, labels: ['lgtm'] });
+                    notes.push('`lgtm` added. Note this is a label, not an approval — merging still needs a GitHub review approval.');
+                  }
+                  acted = true;
+                  break;
+                }
+
+                case 'close':
+                case 'reopen': {
+                  const isIssueAuthor = context.payload.issue.user.login.toLowerCase() === author.toLowerCase();
+                  if (!authorCanWrite && !isIssueAuthor) {
+                    notes.push(`\`/${verb}\` is limited to maintainers and the person who opened this.`);
+                    break;
+                  }
+                  await github.rest.issues.update({
+                    owner, repo, issue_number,
+                    state: verb === 'close' ? 'closed' : 'open',
+                  });
+                  acted = true;
+                  notes.push(verb === 'close' ? 'Closed.' : 'Reopened.');
+                  break;
+                }
+
+                case 'help': {
+                  notes.push([
+                    '**Commands**',
+                    '',
+                    '| Command | Who |',
+                    '| --- | --- |',
+                    '| `/assign` or `/take` | anyone — claims it for yourself |',
+                    '| `/unassign` | anyone — releases your own claim |',
+                    '| `/assign @user` | maintainers |',
+                    '| `/label a, b` / `/unlabel a` | maintainers |',
+                    '| `/hold`, `/hold cancel` | maintainers — blocks merge via `hold-check` |',
+                    '| `/lgtm`, `/lgtm cancel` | maintainers — advisory label only |',
+                    '| `/close`, `/reopen` | maintainers, or whoever opened it |',
+                    '',
+                    `Self-service claim limit: ${MAX_OPEN_CLAIMS} open issues per person.`,
+                  ].join('\n'));
+                  acted = true;
+                  break;
+                }
+
+                default:
+                  // Unknown slash lines are ignored on purpose — people write
+                  // things like "/path/to/file" in issue comments.
+                  core.info(`Ignoring unknown command: /${verb}`);
+              }
+            }
+
+            if (notes.length) await say(notes.join('\n\n'));
+            await react(acted ? 'rocket' : 'confused');

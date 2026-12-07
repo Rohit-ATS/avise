@@ -1,0 +1,61 @@
+# The gate everything else hangs off. The branch ruleset requires `ci-gate`,
+# a single stable context, so the matrix below can grow or shrink without
+# anyone having to go and edit repository settings to match.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Least privilege by default. Any job needing more says so for itself.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # avise ships a native dependency (better-sqlite3) and a POSIX
+        # pre-commit hook, so both platforms are load-bearing, not decoration.
+        os: [ubuntu-latest, windows-latest]
+        node: ['22']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - run: npm ci
+
+      - name: core purity, build, unit tests, integration test
+        run: npm test
+
+  # Not a real test — a join point. This is the one context the ruleset names.
+  ci-gate:
+    name: ci-gate
+    runs-on: ubuntu-latest
+    needs: [test]
+    if: always()
+    steps:
+      - name: Fail unless every required job succeeded
+        run: |
+          echo "test: ${{ needs.test.result }}"
+          if [ "${{ needs.test.result }}" != "success" ]; then
+            echo "::error::ci-gate failed: a required job did not succeed."
+            exit 1
+          fi
+          echo "ci-gate passed."

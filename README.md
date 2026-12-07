@@ -180,3 +180,19 @@ blocked, allow it once:
 npm install-scripts approve better-sqlite3
 npm install
 ```
+
+## Contributing
+
+Issues are claimed by commenting `/assign` on them. `main` is protected: merging
+needs green CI on Linux and Windows, a CodeQL pass, and a code owner's review on
+the latest commit.
+
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — claiming work, the slash commands, what
+  gets a change rejected
+- [`docs/governance.md`](docs/governance.md) — how `main` is protected, what the
+  bots do, and what the protection does not cover
+- [`docs/governance-runbook.md`](docs/governance-runbook.md) — step-by-step setup
+  of the protection, the bots, and the supply chain
+- [`docs/org-migration-runbook.md`](docs/org-migration-runbook.md) — moving to a
+  GitHub organization, licensing, and publishing
+- [`SECURITY.md`](SECURITY.md) — reporting a vulnerability, and what is in scope

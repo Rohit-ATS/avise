@@ -1,0 +1,33 @@
+# The policy checks GitHub's rulesets cannot express on this plan: commit
+# message shape, branch naming, committer identity, file size and type limits,
+# sensitive-path review, and this project's dependency allowlist.
+#
+# Enterprise rulesets have rules for most of these. A required status check
+# running the same test is just as binding: it refuses the merge rather than
+# the push, and nobody can push to main anyway.
+name: conventions
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  conventions:
+    name: conventions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # the checks read commit history, not just the tree
+          persist-credentials: false
+
+      - name: Check conventions
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: node scripts/github/check-conventions.mjs

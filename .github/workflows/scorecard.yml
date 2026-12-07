@@ -1,0 +1,51 @@
+# OpenSSF Scorecard: an independent, automated audit of this repository's
+# security posture, scored 0-10 across branch protection, review coverage,
+# pinned dependencies, token permissions, CI tests, signed releases and more.
+#
+# This is the closest thing to an outside opinion on whether the protection
+# actually works. Results land in the Security tab, and the badge is a claim
+# anyone can verify rather than take on trust.
+name: scorecard
+
+on:
+  branch_protection_rule:    # re-score whenever protection changes
+  schedule:
+    - cron: '23 5 * * 2'     # Tuesdays
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  analysis:
+    name: scorecard analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      security-events: write   # upload the SARIF result
+      id-token: write          # sign the result so the badge can be trusted
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          # Publishing requires a public repository. It is what lets the badge
+          # and the OpenSSF API serve this repository's score.
+          publish_results: true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard-results
+          path: results.sarif
+          retention-days: 5
+
+      - uses: github/codeql-action/upload-sarif@38112626f97ac1fd7acf3df7ebca51f4677c1b38 # codeql-bundle-v2.27.6
+        with:
+          sarif_file: results.sarif

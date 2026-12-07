@@ -1,0 +1,14 @@
+# Every path needs a named owner, and the branch ruleset requires an owner's
+# review. Add teammates here as they arrive; the per-area lines below take
+# precedence over the catch-all, so a reviewer can own one package.
+
+*                       @vivedly-labs/avise-maintainers
+
+# The referee and the purity rule are the parts a wrong change quietly breaks.
+/packages/core/         @vivedly-labs/avise-maintainers
+/scripts/check-core-purity.mjs  @vivedly-labs/avise-maintainers
+
+# Anything that can grant itself permissions or spend money.
+/.github/               @vivedly-labs/avise-maintainers
+/.github/workflows/     @vivedly-labs/avise-maintainers
+/docs/decisions.md      @vivedly-labs/avise-maintainers
