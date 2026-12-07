@@ -1,0 +1,77 @@
+# Publishing is the one place where a stolen credential ships code straight to
+# users, with no branch protection in the way. So there is no credential: npm
+# trusts this workflow in this repository over OIDC, and there is no
+# NODE_AUTH_TOKEN anywhere in this file. That absence is the point.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false      # never cancel a publish half-done
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release          # the wait timer from step 46 is the abort window
+    timeout-minutes: 20
+    permissions:
+      contents: write             # create the release, upload the SBOM
+      id-token: write             # OIDC — this is what replaces the npm token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          registry-url: 'https://registry.npmjs.org'
+
+      - run: npm ci
+      - run: npm test
+
+      # A mistyped tag would otherwise publish whatever version happens to be
+      # in the packages, under a release named something else. npm versions are
+      # immutable, so this is not a mistake you can take back.
+      - name: Refuse to publish if the tag does not match the packages
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          fail=0
+          for d in core ledger server cli hooks; do
+            got=$(node -p "require('./packages/$d/package.json').version")
+            if [ "$got" != "$tag" ]; then
+              echo "::error::packages/$d is $got but the tag says $tag"
+              fail=1
+            fi
+          done
+          [ "$fail" = 0 ] || exit 1
+          echo "all five packages are $tag"
+
+      - name: Publish with provenance
+        run: npm publish --workspaces --provenance --access public
+
+      - name: Generate an SBOM
+        run: npm sbom --sbom-format spdx > sbom.spdx.json
+
+      # gh release upload needs a release to exist, and pushing a tag does not
+      # create one. Create it here, idempotently, rather than discovering at
+      # publish time that the upload has nothing to attach to.
+      - name: Create the release if the tag does not have one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" \
+                 --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+
+      - name: Attach the SBOM to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" sbom.spdx.json --clobber
