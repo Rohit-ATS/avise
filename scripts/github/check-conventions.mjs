@@ -204,6 +204,46 @@ if (existsSync(coreSrc)) {
   }
 }
 
+// ------------------------------------------- 9. unrendered placeholder text
+// Thirty-eight literal "{EM}" strings reached the published docs, because the
+// scripts that wrote them built the text with a stand-in for the em dash and
+// several blocks never got the final .replace(). Nothing caught it: no check
+// looks at markdown content, and a reviewer skimming a diff reads a token that
+// looks deliberate as deliberate.
+//
+// YOUR_GITHUB_EMAIL is in this list for the same reason and is not
+// hypothetical — two commits in this repository were authored by that literal
+// string, so GitHub attributed them to nobody.
+
+const PLACEHOLDERS = [
+  ['{EM}', 'an em-dash stand-in that was never substituted'],
+  ['YOUR_GITHUB_EMAIL', 'a template value that was never filled in'],
+  ['ORG_PLACEHOLDER', 'a template value that was never filled in'],
+  ['REPLACE_ME', 'a template value that was never filled in'],
+  ['XXX_TODO', 'a marker that was never resolved'],
+];
+
+for (const file of changed) {
+  // The runbooks legitimately quote these while explaining them, so the rule
+  // is scoped to where a placeholder is always a mistake. Scripts that *write*
+  // the substitution naturally contain the token.
+  if (file.startsWith('docs/') && file.includes('runbook')) continue;
+  if (file.startsWith('scripts/')) continue;
+
+  let text;
+  try { text = git('show', `${head}:${file}`); } catch { continue; }
+
+  for (const [token, why] of PLACEHOLDERS) {
+    if (text.includes(token)) {
+      const line = text.split('\n').findIndex((l) => l.includes(token)) + 1;
+      fail('placeholder',
+        `${file}:${line} contains the literal "${token}" — ${why}. If it is genuinely meant to be there, it is the one case this check cannot tell apart; rename it or quote it differently.`,
+        file);
+      break;
+    }
+  }
+}
+
 // ------------------------------------------------------------------- report
 
 console.log();
