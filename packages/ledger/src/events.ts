@@ -5,6 +5,7 @@
  */
 export const EVENT_TYPES = [
   'agent.registered',
+  'agent.token.issued',
   'intent.declared',
   'claim.granted',
   'claim.denied',

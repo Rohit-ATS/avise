@@ -48,6 +48,28 @@ export class LocalBackend implements LedgerBackend {
     return this.ledger.getAgent(agentId);
   }
 
+  // --- credentials
+
+  setAgentTokenHash(agentId: string, tokenSha256: string): void {
+    this.ledger.setAgentTokenHash(agentId, tokenSha256);
+  }
+
+  agentIdForTokenHash(tokenSha256: string): string | null {
+    return this.ledger.agentIdForTokenHash(tokenSha256);
+  }
+
+  hasAgentToken(agentId: string): boolean {
+    return this.ledger.hasAgentToken(agentId);
+  }
+
+  setServerSecretHash(name: string, secretSha256: string): void {
+    this.ledger.setServerSecretHash(name, secretSha256);
+  }
+
+  serverSecretHash(name: string): string | null {
+    return this.ledger.serverSecretHash(name);
+  }
+
   // --- intents
 
   createIntent(input: {

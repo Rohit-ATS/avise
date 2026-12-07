@@ -135,3 +135,37 @@ BEFORE DELETE ON events
 BEGIN
   SELECT RAISE(ABORT, 'events is append-only: DELETE is forbidden');
 END;
+
+-- ---------------------------------------------------------------------------
+-- Migration 2 — authentication.
+--
+-- Additive only, and every statement is IF NOT EXISTS, so this file still
+-- applies cleanly to an empty database and to a v1 ledger that predates auth.
+-- There is no ALTER TABLE here on purpose: tokens live in their own tables
+-- rather than as columns on `agents`, which keeps the migration idempotent and
+-- keeps a secret out of every `SELECT * FROM agents`.
+-- ---------------------------------------------------------------------------
+
+-- One bearer credential per agent. The token itself is NEVER stored: only its
+-- sha256, hex-encoded. A stolen database therefore yields no usable token.
+CREATE TABLE IF NOT EXISTS agent_tokens (
+  agent_id      TEXT PRIMARY KEY REFERENCES agents(id),
+  token_sha256  TEXT NOT NULL,
+  issued_at     INTEGER NOT NULL,
+  last_used_at  INTEGER
+);
+
+-- Lookup is by hash, so authentication is one indexed probe. UNIQUE also means
+-- two agents can never share a credential, even through a bug.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_tokens_hash ON agent_tokens(token_sha256);
+
+-- Server-wide secrets, hashed the same way. Currently one row, name = 'join':
+-- the enrolment token that register_agent requires over HTTP.
+CREATE TABLE IF NOT EXISTS server_secrets (
+  name          TEXT PRIMARY KEY,
+  secret_sha256 TEXT NOT NULL,
+  created_at    INTEGER NOT NULL,
+  rotated_at    INTEGER
+);
+
+PRAGMA user_version = 2;

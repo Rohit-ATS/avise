@@ -31,6 +31,16 @@ export interface LedgerBackend {
   touchAgent(agentId: string): void;
   getAgent(agentId: string): Agent | null;
 
+  // --- credentials
+  //
+  // Hashes only. A backend never sees a plaintext token except as an argument
+  // it hashes away, and never generates one: that is auth.ts's job.
+  setAgentTokenHash(agentId: string, tokenSha256: string): void;
+  agentIdForTokenHash(tokenSha256: string): string | null;
+  hasAgentToken(agentId: string): boolean;
+  setServerSecretHash(name: string, secretSha256: string): void;
+  serverSecretHash(name: string): string | null;
+
   // --- intents
   createIntent(input: {
     agentId: string;

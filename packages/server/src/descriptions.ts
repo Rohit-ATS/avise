@@ -50,7 +50,11 @@ export const TOOL_SPECS: readonly ToolSpec[] = Object.freeze([
       'Register yourself with the avise coordination ledger. Call this ONCE, at the very start of your ' +
       'session, before you plan or edit anything. Returns an agent_id you must pass to every other ' +
       'avise tool, and the project mission if one is set. The name you give is what other agents see ' +
-      'when they collide with you, so make it short and stable.',
+      'when they collide with you, so make it short and stable.\n\n' +
+      'It also returns a token. Over HTTP, send it on every later call as ' +
+      '"Authorization: Bearer <token>". It is shown once and is not recoverable, and it identifies ' +
+      'you alone: a request that names a different agent_id is refused. Over stdio you can ignore ' +
+      'it — the process boundary is the credential there.',
     inputSchema: {
       type: 'object',
       properties: {

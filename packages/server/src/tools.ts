@@ -12,6 +12,7 @@ import {
   type Scope,
   type Verdict,
 } from '@avise/core';
+import { hashToken, newToken } from './auth.js';
 import type { LedgerBackend } from './backend/types.js';
 import { DEFAULT_POLICY, type Policy } from './policy.js';
 
@@ -72,6 +73,14 @@ export interface InvalidScopePayload {
 export interface RegisterAgentResult {
   agent_id: string;
   name: string;
+  /**
+   * The agent's bearer token, returned exactly once and never recoverable.
+   *
+   * Only its sha256 is stored, so neither avise nor an attacker holding the
+   * ledger file can reproduce this value. An agent that loses it registers
+   * again.
+   */
+  token: string;
 }
 
 export interface DeclareIntentResult {
@@ -290,11 +299,20 @@ export class AviseTools {
       ...(input.worktree_path !== undefined ? { worktreePath: input.worktree_path } : {}),
     });
 
+    // Issue the bearer credential. The plaintext exists only in this scope
+    // and in the response; the ledger receives the hash and nothing else.
+    const token = newToken();
+    this.ledger.setAgentTokenHash(agent.id, hashToken(token));
+
     const mission = toMissionPayload(this.ledger.getMission());
     return {
-      data: { agent_id: agent.id, name: agent.name },
+      data: { agent_id: agent.id, name: agent.name, token },
       text: join(
         `REGISTERED  ${agent.name}\n\n  agent_id: ${agent.id}\n  Pass this agent_id to every other avise tool.`,
+        `TOKEN  ${token}\n\n` +
+          '  Send this on every later HTTP request as "Authorization: Bearer <token>".\n' +
+          '  It is shown once and cannot be recovered: avise stores only its hash.\n' +
+          '  It identifies you alone — a request naming another agent_id is refused.',
         renderMission(mission),
         'Next: call declare_intent with the scopes you are about to change, before you change them.',
       ),

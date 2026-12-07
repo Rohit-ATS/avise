@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { createServer as createHttpServer, type IncomingMessage } from 'node:http';
+import { createServer as createHttpServer } from 'node:http';
 import { parseArgs } from 'node:util';
+import { STDIO_TRUST_NOTE } from './auth.js';
+import { createRequestHandler, establishJoinToken } from './http.js';
 import { createContext, createServer, SERVER_VERSION } from './server.js';
 
 const USAGE = `avise-server — the avise MCP server
@@ -17,6 +18,19 @@ Options:
   --http         serve over HTTP instead of stdio
   --port <n>     HTTP port (default 7391)
   --host <addr>  HTTP bind address (default 127.0.0.1)
+  --join-token <value>
+                 the token an agent must present to register over HTTP.
+                 Omitted, one is generated and printed on startup. Only its
+                 hash is stored, so a restart without this flag rotates it.
+
+Authentication:
+  Over HTTP every request carries "Authorization: Bearer <token>".
+  register_agent presents the join token; every other call presents the
+  per-agent token register_agent returned. A token identifies one agent and
+  cannot be used to act as another.
+
+  Over stdio there is no authentication: the process boundary is the
+  credential. See --help on the project's SECURITY.md for the reasoning.
 `;
 
 const { values } = parseArgs({
@@ -25,6 +39,7 @@ const { values } = parseArgs({
     http: { type: 'boolean', default: false },
     port: { type: 'string', default: '7391' },
     host: { type: 'string', default: '127.0.0.1' },
+    'join-token': { type: 'string' },
     help: { type: 'boolean', short: 'h', default: false },
     version: { type: 'boolean', short: 'v', default: false },
   },
@@ -42,68 +57,36 @@ if (values.version) {
 
 const ctx = createContext(values.db !== undefined ? { db: values.db } : {});
 
-async function readBody(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
-  if (chunks.length === 0) return undefined;
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    return undefined;
-  }
-}
-
 async function runHttp(): Promise<void> {
   const port = Number(values.port);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    process.stderr.write(`avise: --port must be a valid port number, got "${values.port}"\n`);
+    process.stderr.write(`avise: --port must be a valid port number, got "${values.port}"` + '\n');
     process.exit(2);
   }
 
-  const http = createHttpServer((req, res) => {
-    void (async () => {
-      const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  // Establish the join token before the socket opens, so there is no window in
+  // which the server is listening and anyone can enrol.
+  const joinToken = establishJoinToken(
+    ctx,
+    values['join-token'] !== undefined ? values['join-token'] : undefined,
+  );
 
-      if (url.pathname === '/health') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(
-          JSON.stringify({ ok: true, version: SERVER_VERSION, ledger: ctx.paths.dbPath }),
-        );
-        return;
-      }
-
-      if (url.pathname !== '/mcp') {
-        res.writeHead(404, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'not found; the MCP endpoint is POST /mcp' }));
-        return;
-      }
-
-      // Stateless: one transport per request, so concurrent agents cannot
-      // collide on JSON-RPC request ids.
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-      const server = createServer(ctx);
-      res.on('close', () => {
-        void transport.close();
-        void server.close();
-      });
-      await server.connect(transport);
-      await transport.handleRequest(req, res, await readBody(req));
-    })().catch((err: unknown) => {
-      process.stderr.write(`avise: http request failed: ${String(err)}\n`);
-      if (!res.headersSent) {
-        res.writeHead(500, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: 'internal error' }));
-      } else {
-        res.end();
-      }
-    });
-  });
+  const http = createHttpServer(createRequestHandler(ctx));
 
   await new Promise<void>((resolveListen) => {
     http.listen(port, values.host, () => resolveListen());
   });
+
+  // stderr, never stdout: stdout belongs to the protocol. Printed once, and
+  // only the hash is on disk, so this is the only time the value is visible.
   process.stderr.write(
-    `avise: listening on http://${values.host}:${port}/mcp (ledger: ${ctx.paths.dbPath})\n`,
+    `avise: listening on http://${values.host}:${port}/mcp (ledger: ${ctx.paths.dbPath})` + '\n' +
+      '\n' +
+      `  join token: ${joinToken}` + '\n' +
+      '  An agent registers with: Authorization: Bearer <join token>' + '\n' +
+      '  register_agent then returns the token for that agent, used on' + '\n' +
+      '  every later call. Only hashes are stored; this value is not recoverable.' + '\n' +
+      '\n',
   );
 
   const shutdown = (): void => {
@@ -116,11 +99,27 @@ async function runHttp(): Promise<void> {
   process.on('SIGTERM', shutdown);
 }
 
+/**
+ * stdio. Deliberately unauthenticated.
+ *
+ * The server is a child process of the one agent driving it, speaking down a
+ * pipe no other process can address. The OS process boundary IS the
+ * credential: to send a request you must already be the parent, and anything
+ * able to forge traffic on that pipe could equally read a token handed out
+ * here, or just open the ledger file. A credential would add a setup step and
+ * no security.
+ *
+ * Authentication begins where the trust boundary does, at the network. That is
+ * runHttp above.
+ */
 async function runStdio(): Promise<void> {
   const server = createServer(ctx);
   await server.connect(new StdioServerTransport());
   // stdout belongs to the protocol; diagnostics go to stderr only.
-  process.stderr.write(`avise: ready over stdio (ledger: ${ctx.paths.dbPath})\n`);
+  process.stderr.write(
+    `avise: ready over stdio (ledger: ${ctx.paths.dbPath})` + '\n' +
+      `  ${STDIO_TRUST_NOTE}` + '\n',
+  );
 
   const shutdown = (): void => {
     void server.close().finally(() => {
