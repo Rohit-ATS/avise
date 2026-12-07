@@ -576,7 +576,9 @@ these **must** fail.
 git switch main && git pull
 
 # 1. Direct push to main — must be rejected.
-echo "# test" >> README.md && git commit -am "test: direct push" && git push origin main
+git status --porcelain          # must print nothing; stash first if it does
+git commit --allow-empty -m "test: direct push"   # empty: nothing to lose
+git push origin main            # must be REFUSED
 # Expect: "Changes must be made through a pull request."
 git reset --hard origin/main
 

@@ -37,6 +37,44 @@ Branch from `main`, and open a pull request that says `Fixes #<issue>`.
 Tests ship with the change, not after it. A behaviour change with no test that
 fails without it will be sent back, whatever CI says.
 
+### Sign off your commits
+
+Every commit needs a `Signed-off-by` line. Use `-s` and git adds it for you:
+
+```sh
+git commit -s -m "core: your message"
+```
+
+The line must match the author of the commit:
+
+```
+Signed-off-by: Your Name <your.email@example.com>
+```
+
+This is the [Developer Certificate of
+Origin](https://developercertificate.org/){EM}a statement that you wrote the
+change, or otherwise have the right to submit it under this project's licence.
+It is one flag, not a legal document to sign, and a `DCO` check on your pull
+request enforces it.
+
+**You keep your copyright.** avise takes DCO sign-offs rather than a Contributor
+License Agreement, which means contributors keep the copyright in their work and
+licence it under Apache-2.0. The project cannot later relicense your
+contribution without your agreement. The reasoning is recorded in
+[`docs/decisions.md`](docs/decisions.md), decision 17.
+
+If you forget, fix the last commit with:
+
+```sh
+git commit --amend -s --no-edit && git push --force-with-lease
+```
+
+To stop forgetting, point git at a hook that adds it:
+
+```sh
+git config --local format.signoff true
+```
+
 ## What will get a change rejected
 
 These are project invariants, not preferences. They are recorded with their

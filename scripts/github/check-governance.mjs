@@ -24,6 +24,23 @@ const REPO =
 
 const gh = (p) => JSON.parse(execFileSync('gh', ['api', p], { encoding: 'utf8', maxBuffer: 1 << 24 }));
 
+// Some endpoints need repository *administration* access. GITHUB_TOKEN cannot
+// have it: there is no `permissions:` key that grants it, and the API answers
+// 403 "Resource not accessible by integration". So in a workflow using the
+// default token these reads fail no matter what, and crashing here would make
+// the drift audit permanently red for a reason that has nothing to do with
+// drift. Return null instead, and let the caller report it as unverified.
+const UNREADABLE = Symbol('unreadable');
+const ghSoft = (p) => {
+  try {
+    return gh(p);
+  } catch (e) {
+    const text = String(e.stderr || e.message || '');
+    if (/403|not accessible by integration|Must have admin rights/i.test(text)) return UNREADABLE;
+    throw e;
+  }
+};
+
 const problems = [];
 const ok = [];
 function bad(check, message) {
@@ -32,6 +49,11 @@ function bad(check, message) {
 }
 function good(check, message) {
   ok.push(`${check}: ${message}`);
+}
+const unverified = [];
+function skip(check, message) {
+  unverified.push({ check, message });
+  if (IN_CI) console.log(`::warning::${check}: ${message}`);
 }
 
 console.log(`Auditing ${REPO}\n`);
@@ -79,13 +101,25 @@ for (const want of expected) {
   if (a !== b) {
     bad('ruleset-rules', `"${want.name}" rules differ from git.\n    git:    ${a}\n    github: ${b}`);
   }
-  const wantBypass = JSON.stringify((want.bypass_actors ?? []).map((x) => `${x.actor_type}#${x.actor_id}:${x.bypass_mode}`).sort());
-  const haveBypass = JSON.stringify((have.bypass_actors ?? []).map((x) => `${x.actor_type}#${x.actor_id}:${x.bypass_mode}`).sort());
-  if (wantBypass !== haveBypass) {
-    bad('ruleset-bypass', `"${want.name}" bypass list differs. git: ${wantBypass}, github: ${haveBypass}. Someone widened or narrowed who can skip the rules.`);
+  // A token without repository administration access does not get this field
+  // at all: the key is ABSENT, not empty. Defaulting it to [] turns "cannot
+  // see" into "nobody can bypass", which reports confident false drift on a
+  // ruleset that is in fact correct. Distinguish the two.
+  let bypassChecked = true;
+  if (!Object.prototype.hasOwnProperty.call(have, 'bypass_actors')) {
+    bypassChecked = false;
+    skip('ruleset-bypass',
+      `"${want.name}": GitHub did not return bypass_actors, which it omits for tokens without repository administration access. The bypass list is unchecked, not confirmed. Set AVISE_GOVERNANCE_TOKEN to a PAT with "administration: read".`);
+  } else {
+    const wantBypass = JSON.stringify((want.bypass_actors ?? []).map((x) => `${x.actor_type}#${x.actor_id}:${x.bypass_mode}`).sort());
+    const haveBypass = JSON.stringify((have.bypass_actors ?? []).map((x) => `${x.actor_type}#${x.actor_id}:${x.bypass_mode}`).sort());
+    if (wantBypass !== haveBypass) {
+      bad('ruleset-bypass', `"${want.name}" bypass list differs. git: ${wantBypass}, github: ${haveBypass}. Someone widened or narrowed who can skip the rules.`);
+    }
   }
   if (!problems.some((p) => p.message.includes(`"${want.name}"`))) {
-    good('ruleset', `"${want.name}" matches git (${have.enforcement})`);
+    good('ruleset', `"${want.name}" matches git (${have.enforcement})`
+      + (bypassChecked ? '' : ', bypass list unchecked'));
   }
 }
 
@@ -136,26 +170,39 @@ if (existsSync(workflowDir)) {
 
 // --------------------------------------------------- 4. the invariants no rule covers
 
-const wf = gh(`repos/${REPO}/actions/permissions/workflow`);
-if (wf.default_workflow_permissions !== 'read') {
-  bad('token-permissions', `the default Actions token is "${wf.default_workflow_permissions}", not "read". Every workflow can write to the repository.`);
-} else good('token-permissions', 'default Actions token is read-only');
+const NEED_ADMIN = 'needs a token with repository administration access; the default GITHUB_TOKEN cannot read this. Set AVISE_GOVERNANCE_TOKEN to a PAT with the "administration: read" permission for full coverage.';
 
-if (wf.can_approve_pull_request_reviews !== false) {
-  bad('bot-approval', 'Actions can approve pull requests. A workflow could approve the change that added it, which defeats the review rule entirely.');
-} else good('bot-approval', 'Actions cannot approve pull requests');
+const wf = ghSoft(`repos/${REPO}/actions/permissions/workflow`);
+if (wf === UNREADABLE) {
+  skip('token-permissions', `could not read the default Actions token setting: ${NEED_ADMIN}`);
+  skip('bot-approval', 'could not read whether Actions may approve pull requests (same token limitation).');
+} else {
+  if (wf.default_workflow_permissions !== 'read') {
+    bad('token-permissions', `the default Actions token is "${wf.default_workflow_permissions}", not "read". Every workflow can write to the repository.`);
+  } else good('token-permissions', 'default Actions token is read-only');
 
-const perms = gh(`repos/${REPO}/actions/permissions`);
-if (perms.sha_pinning_required !== true) {
+  if (wf.can_approve_pull_request_reviews !== false) {
+    bad('bot-approval', 'Actions can approve pull requests. A workflow could approve the change that added it, which defeats the review rule entirely.');
+  } else good('bot-approval', 'Actions cannot approve pull requests');
+}
+
+const perms = ghSoft(`repos/${REPO}/actions/permissions`);
+if (perms === UNREADABLE) {
+  skip('sha-pinning', `could not read the SHA-pinning requirement: ${NEED_ADMIN}`);
+} else if (perms.sha_pinning_required !== true) {
   bad('sha-pinning', 'the repository does not require actions to be SHA-pinned, so an unpinned one can be added later.');
 } else good('sha-pinning', 'SHA pinning is enforced repository-wide');
 
 const repo = gh(`repos/${REPO}`);
-const sec = repo.security_and_analysis ?? {};
-for (const key of ['secret_scanning', 'secret_scanning_push_protection']) {
-  if (sec[key]?.status !== 'enabled') bad('secret-scanning', `${key} is not enabled.`);
+const sec = repo.security_and_analysis;
+if (!sec) {
+  skip('secret-scanning', `could not read security_and_analysis: ${NEED_ADMIN}`);
+} else {
+  for (const key of ['secret_scanning', 'secret_scanning_push_protection']) {
+    if (sec[key]?.status !== 'enabled') bad('secret-scanning', `${key} is not enabled.`);
+  }
+  if (!problems.some((p) => p.check === 'secret-scanning')) good('secret-scanning', 'scanning and push protection are on');
 }
-if (!problems.some((p) => p.check === 'secret-scanning')) good('secret-scanning', 'scanning and push protection are on');
 
 if (repo.allow_merge_commit) {
   bad('merge-methods', 'merge commits are allowed, which contradicts required_linear_history and produces confusing merge failures.');
@@ -188,8 +235,17 @@ if (!coFile) {
 console.log('Passing:');
 for (const line of ok) console.log(`  ok    ${line}`);
 
+if (unverified.length) {
+  console.log(`\n${unverified.length} check(s) could not be verified with this token:\n`);
+  for (const u of unverified) console.log(`  [${u.check}] ${u.message}`);
+  console.log('\nThese are not drift. They are checks this token cannot see, so');
+  console.log('treat them as unknown rather than as passing.');
+}
+
 if (problems.length === 0) {
-  console.log('\nGovernance matches git. No drift.');
+  console.log(unverified.length
+    ? '\nNo drift found in what could be checked.'
+    : '\nGovernance matches git. No drift.');
   process.exit(0);
 }
 

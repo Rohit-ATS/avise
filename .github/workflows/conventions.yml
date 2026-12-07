@@ -15,6 +15,12 @@ on:
     # check stuck red until somebody pushed an unrelated commit.
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
+# Label events can arrive in a burst (Dependabot applies several at once), and
+# each one would otherwise start its own run of the same check. Keep the newest.
+concurrency:
+  group: conventions-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
