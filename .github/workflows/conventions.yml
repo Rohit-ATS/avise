@@ -9,6 +9,11 @@ name: conventions
 
 on:
   pull_request:
+    # labeled/unlabeled matter: the sensitive-path check is cleared by adding
+    # the approved/infra-change label, and the default event list
+    # (opened, synchronize, reopened) would never re-run on that, leaving the
+    # check stuck red until somebody pushed an unrelated commit.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read

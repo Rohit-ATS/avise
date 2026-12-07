@@ -56,6 +56,22 @@ reasoning in [`docs/decisions.md`](docs/decisions.md).
 - No conflict verdict may depend on mission text, and nothing in the system
   makes an LLM call. The referee is deterministic so that it is auditable.
 
+## Changes to CI, rulesets or scripts
+
+Edits under `.github/workflows/`, `.github/rulesets/`, `.github/CODEOWNERS`
+or `scripts/github/` touch automation that runs with the repository's own
+credentials. The `conventions` check fails such a pull request by design, with
+a `[sensitive-path]` message listing the files.
+
+That is not a rejection. It means a maintainer has to read the diff and add the
+`approved/infra-change` label, after which the check passes on the next run.
+Only maintainers can add it, which is the entire point: a contributor cannot
+approve their own change to the thing that does the checking.
+
+If you are the maintainer and the change is yours, add the label deliberately
+rather than reflexively—it is the one review step nothing else in the system
+can do for you.
+
 ## Review
 
 Merging into `main` needs:

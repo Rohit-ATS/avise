@@ -35,6 +35,7 @@ const LABELS = [
   ['ai-triage', '8250df', 'Filed by the daily automated scan'],
   ['needs-triage', 'ededed', 'Not yet looked at by a maintainer'],
   ['do-not-merge/hold', 'b60205', 'Blocks merge via the hold-check status'],
+  ['approved/infra-change', 'fbca04', 'A maintainer has reviewed this change to CI, rulesets or scripts'],
   ['lgtm', '0e8a16', 'Advisory: a maintainer likes it. Not an approval'],
   ['dependencies', '0366d6', 'Dependency or action version bump'],
   ['area/core', 'c5def5', 'packages/core — the pure referee'],
