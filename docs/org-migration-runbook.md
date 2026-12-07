@@ -1239,8 +1239,15 @@ git status --porcelain          # must print nothing; stash first if it does
 git commit --allow-empty -m "test: direct push"
 git push origin main            # must be REFUSED: GH013, rule violations
 git reset --hard origin/main
-git push --force origin main
-git push origin --delete main
+
+# Attack 2 needs a history that actually diverges. Running `git push --force`
+# straight after that reset answers "Everything up-to-date" and tests nothing:
+# local and origin are identical, so there is no force to apply. Rewind first.
+git reset --hard HEAD~1         # local main now diverges from origin
+git push --force origin main    # must be REFUSED
+git reset --hard origin/main    # put it back
+
+git push origin --delete main   # must be REFUSED
 ```
 
 **What a pass looks like.** All three refused, the first with:
@@ -2171,11 +2178,37 @@ cat /tmp/badges.md
 
 Add them by hand under the title, commit, and open a pull request as usual. The
 Scorecard badge will 404 until the workflow has published results under the new
-path — give it a run:
+path.
+
+**You probably do not need to trigger it.** `scorecard.yml` runs on every push
+to `main`, so merging the badges pull request is itself the trigger; results
+were live here within a minute of the merge.
+
+If you do want to force a run, note that `gh workflow run` needs the workflow
+to declare `workflow_dispatch`, and an earlier version of this file did not:
+
+```
+could not create workflow dispatch event: HTTP 422:
+Workflow does not have 'workflow_dispatch' trigger
+```
+
+`scorecard.yml` now declares it, so this works:
 
 ```bash
 gh workflow run scorecard.yml --repo "$NEW"
 ```
+
+Read the result rather than only looking at the badge colour:
+
+```bash
+curl -s "https://api.securityscorecards.dev/projects/github.com/$NEW" | jq .score
+```
+
+Measured here, straight after phase G: **6.8/10**. Ten checks at 10, including
+`License`, which was 0 an hour earlier. `Code-Review` scores 0 {EM} "Found 0/17
+approved changesets" {EM} which is the single-maintainer cost from step 61 showing
+up exactly where it should, and is why the README says so in plain words
+rather than waiting to be asked.
 
 ---
 
@@ -2236,8 +2269,15 @@ git status --porcelain          # must print nothing; stash first if it does
 git commit --allow-empty -m "test: direct push"
 git push origin main            # must be REFUSED: GH013, rule violations
 git reset --hard origin/main
-git push --force origin main
-git push origin --delete main
+
+# Attack 2 needs a history that actually diverges. Running `git push --force`
+# straight after that reset answers "Everything up-to-date" and tests nothing:
+# local and origin are identical, so there is no force to apply. Rewind first.
+git reset --hard HEAD~1         # local main now diverges from origin
+git push --force origin main    # must be REFUSED
+git reset --hard origin/main    # put it back
+
+git push origin --delete main   # must be REFUSED
 
 # A bad pull request must be refused by `conventions`:
 git switch -c Bad_Branch_Name
@@ -2279,11 +2319,45 @@ environments. Same list as step 22, in the other direction.
 ## Step 92 — Archive the migration evidence
 
 ```bash
-cd ../avise-migration && ls -la && cd -
+EV="$HOME/OneDrive/ドキュメント/GitHub/avise-migration"
+mkdir -p "$EV" && cd "$EV"
+
+gh api "repos/$NEW"                     > final-repo.json
+gh api "repos/$NEW/rulesets"            > final-rulesets.json
+gh api "repos/$NEW/teams"               > final-teams.json
+gh api "repos/$NEW/environments"        > final-environments.json
+gh api "orgs/$ORG"                      > final-org.json
+gh api "orgs/$ORG/actions/permissions"  > final-org-actions.json
+gh api "orgs/$ORG/installations"        > final-installations.json
+gh api "repos/$NEW/hooks" > final-webhooks.json 2>/dev/null || echo '[]' > final-webhooks.json
+gh label list --repo "$NEW" --limit 100 --json name,color,description > final-labels.json
+
+ls -la && cd "$AVISE"
 ```
 
 Keep that directory somewhere durable for a month. If something turns out to be
 missing, the before-and-after JSON is how you find out what.
+
+**Two things went wrong here, and one of them is not recoverable.**
+
+**The directory did not exist.** `cd ../avise-migration` failed, and because
+bash runs the rest of a pasted block regardless, the `after-*.json` files were
+written into the clone's root instead {EM} where they sat as untracked files,
+three `git status` entries nobody looked at twice. Create the directory with
+`mkdir -p` and use an absolute path, as above, rather than a relative `cd` that
+can silently land you somewhere else.
+
+**There was no before-snapshot at all.** Step 9 asks for one; it was skipped.
+`repos/Rohit-ATS/avise` now redirects to the new location, so the old state
+cannot be read back {EM} this is the one artefact in the whole runbook that cannot
+be reconstructed afterwards. If you are reading this before starting, go and do
+step 9. If you are reading it after, the fallback is to verify each item on
+step 22's list live, which does work: secrets, rulesets, app installations,
+environments, webhooks and labels were each confirmed present by hand here.
+
+Write a short `README.md` in that directory saying what is in it **and what is
+missing**. A snapshot whose gaps are undocumented reads as complete, which is
+worse than one that admits what it lacks.
 
 ---
 
@@ -2323,6 +2397,21 @@ tells a contributor the project is unmaintained, and they are usually right.
 
 ## Step 95 — The honest status after all this
 
+**Measured on completion, not predicted:**
+
+```
+license                       Apache-2.0        (was null)
+rulesets                      2 active, audit reports no drift
+direct push to main           refused
+force-push a rewritten main   refused
+delete main                   refused
+bad pull request              refused on 4 counts
+tests                         110 pass, 0 fail, core pure
+packages                      5 publishable, 0 published
+OpenSSF Scorecard             6.8 / 10
+community profile             87%
+```
+
 What you will have:
 
 - A public, Apache-2.0 licensed project with a real licence, a description,
@@ -2344,6 +2433,19 @@ What you will **not** have, and should not pretend otherwise:
 - **Users.** None of this makes the tool good.
 - **A benchmark number.** `bench/` is still scaffold-only. `subset-v1.json`,
   `baseline-v1.md` and `failure-taxonomy-v1.md` do not exist.
+- **A published package.** The five are *publishable* {EM} licence, description,
+  README, `publishConfig`, a verified tarball {EM} and nothing is on npm. Steps 83
+  and 84 need `npm login` and the npmjs.com web interface, so they cannot be
+  scripted. `@avise` was still unclaimed when last checked, which is a race you
+  do not want to lose.
+- **Trusted publishing, actually configured.** `release.yml` is committed and
+  expects an OIDC trust relationship that does not exist yet. Pushing a `v*`
+  tag today would fail at `npm publish`. Do step 83, then 84, before tagging
+  anything.
+- **A Scorecard score anyone would brag about.** 6.8. `Code-Review` is 0 and
+  stays 0 until a second maintainer; `Maintained` is 0 purely because the
+  repository is under 90 days old and fixes itself; `Fuzzing` and
+  `CII-Best-Practices` are 0 because neither has been attempted.
 
 ## Step 96 — Do the thing that actually matters next
 
@@ -2367,9 +2469,8 @@ accept from other people; none of it substitutes for doing it.
 ## Appendix — Quick reference
 
 ```bash
-# Set once per shell
-export ORG=vivedly-labs
-export NEW=$ORG/avise
+# Once per shell. The file is written in step 3.
+source ~/.avise-migration
 export AVISE_REPO=$NEW
 
 # The four tools

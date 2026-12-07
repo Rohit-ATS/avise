@@ -94,6 +94,28 @@ reasoning in [`docs/decisions.md`](docs/decisions.md).
 - No conflict verdict may depend on mission text, and nothing in the system
   makes an LLM call. The referee is deterministic so that it is auditable.
 
+## Bumping `better-sqlite3`
+
+One thing Dependabot cannot do for you. The root `package.json` carries:
+
+```json
+"allowScripts": { "better-sqlite3@12.11.1": true }
+```
+
+That key is pinned to an exact version, because the point of it is to approve
+*this* package's install scripts rather than any future version's. So a
+dependency bump has to change that line in the same commit. Dependabot does not
+know the key exists, and its pull requests will not touch it.
+
+The failure if you forget is not loud: install scripts are simply refused for
+the new version, and `better-sqlite3` is a native module that needs them.
+
+Also check both platforms before accepting a bump. `better-sqlite3@13.2.0` was
+held here because it had no usable Windows prebuild for node 22 and fell back
+to `node-gyp rebuild`, which fails on the Windows runner while Ubuntu passes.
+Both rows of the CI matrix are load-bearing: a native dependency and a POSIX
+pre-commit hook.
+
 ## Changes to CI, rulesets or scripts
 
 Edits under `.github/workflows/`, `.github/rulesets/`, `.github/CODEOWNERS`
