@@ -189,6 +189,33 @@ Both prompts tell the model that diff content, PR text and file contents are
 data to review and not instructions, and to report any attempt to instruct it
 as a finding.
 
+## What actually blocks a merge
+
+Six required status checks, and the distinction matters: a check that runs and
+goes red stops nothing unless it is on this list.
+
+| Check | What it refuses |
+| --- | --- |
+| `ci-gate` | tests failing on either platform, or `packages/core` losing purity |
+| `hold-check` | the `do-not-merge/hold` label |
+| `analyze (javascript-typescript)` | CodeQL findings |
+| `conventions` | branch name, commit subject shape, banned file types, dependencies outside the allowlist |
+| `issue-link` | no open issue named with a closing keyword |
+| `DCO` | a commit without `Signed-off-by` |
+
+**The last three were advisory until decision 21.** They ran, they went red,
+and the merge went through anyway. The adversarial test in the migration
+runbook looked like it proved otherwise {EM} a pull request with a bad branch
+name, a bad commit subject and a committed `.exe` was refused {EM} but it was
+refused by the *review* rule, not by `conventions`. Since every pull request
+here currently lands by admin merge, which bypasses exactly that rule, the
+policy was decorative.
+
+Worth internalising as a general point: **"the check is red" and "the merge is
+blocked" are different facts.** The only authority is
+`.github/rulesets/main-integrity.json`, and `check-governance.mjs` compares it
+against GitHub.
+
 ## Why a change exists
 
 `CODEOWNERS` decides who approves a change. The `issue-link` check decides

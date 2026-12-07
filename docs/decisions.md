@@ -314,6 +314,38 @@ repository-scoped token. The script distinguishes "could not check" from "found
 nothing", reports it as a warning, and in that state will not close existing
 issues {EM} otherwise a token problem would close every open finding as fixed.
 
+## 21. `conventions`, `issue-link` and `DCO` are required, not advisory
+
+**Decision.** All three are in `main: integrity`'s required status check list.
+Six checks now block a merge rather than three.
+
+**Why this needed deciding at all.** They were not required, and nobody had
+noticed, because the evidence looked like they were. The migration runbook's
+adversarial test pushed a pull request with a `Bad_Branch_Name` branch, a
+`Did stuff.` commit subject and a committed `thing.exe`, and GitHub refused it.
+`conventions` reported three errors. The pull request could not merge.
+
+But it could not merge because of the *review* rule. `conventions` had nothing
+to do with it. And since `main: review` carries an admin bypass {EM} which is how
+every pull request in this repository currently lands {EM} the actual behaviour
+was: policy violations are reported and then merged.
+
+**The lesson, which is more useful than the fix.** A red check and a blocked
+merge are independent facts. A test that confirms "this was refused" without
+confirming *which rule refused it* can pass while the rule you care about does
+nothing. The runbook's test was not wrong about the outcome; it was wrong about
+the cause, which is worse, because it produced false confidence.
+
+**Why `DCO` too.** The sign-off is the entire legal mechanism behind decision
+17. An unenforced DCO is not a weaker DCO, it is no DCO: the provenance claim
+in `CONTRIBUTING.md` would be unbacked.
+
+**The ordering constraint.** `issue-link` could not be added to the required
+list in the same pull request that introduced its workflow. A required check
+absent from the default branch never reports, and a check that never reports
+blocks every pull request permanently, including the one that would fix it. Two
+pull requests, in order, is the only way to add a required check.
+
 ## Deliberately not built in v0.1
 
 Dashboard or any UI. Cross-machine team mode (the HTTP transport is the
