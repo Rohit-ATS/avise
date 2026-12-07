@@ -63,8 +63,16 @@ jobs:
               fail=1
             fi
           done
+          # The root is private and never published, but it carries a version
+          # so npm sbom can build a purl for the tree root. Check it here so it
+          # cannot drift away from the five published packages unnoticed.
+          root=$(node -p "require('./package.json').version")
+          if [ "$root" != "$tag" ]; then
+            echo "::error::the workspace root is $root but the tag says $tag"
+            fail=1
+          fi
           [ "$fail" = 0 ] || exit 1
-          echo "all five packages are $tag"
+          echo "all five packages and the workspace root are $tag"
 
       - name: Publish with provenance
         if: github.event_name == 'push'
