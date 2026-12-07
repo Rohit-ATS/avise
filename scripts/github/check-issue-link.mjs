@@ -73,11 +73,43 @@ for (const label of labels) {
 
 // ---------------------------------------------------- the actual requirement
 
-// Strip fenced code and HTML comments first: the pull request template ships
-// with a commented-out "Fixes #" and a literal example would otherwise count.
-const prose = body
-  .replace(/```[\s\S]*?```/g, '')
-  .replace(/<!--[\s\S]*?-->/g, '');
+// Strip fenced code and HTML comments: the pull request template ships with a
+// commented-out "Fixes #" and a literal example would otherwise count.
+//
+// Not with a single regex pass. CodeQL flagged that as
+// js/incomplete-multi-character-sanitization, and it was right — it is a real
+// bypass of this gate, not a style complaint:
+//
+//   "<!-- Fixes #12"           an UNCLOSED comment. The regex needs `-->` to
+//                              match, so nothing is removed and the keyword
+//                              survives — while GitHub renders the body as
+//                              showing nothing at all. The check passes on a
+//                              pull request that visibly states no issue.
+//   "<!-- a --> <!-- Fixes #12"  the first comment is removed, and the opener
+//                              left behind is again never closed.
+//
+// So: treat an unterminated opener the way a renderer does, as hiding
+// everything after it, and repeat until the text stops changing.
+const stripHidden = (text) => {
+  let out = text;
+  for (let pass = 0; pass < 20; pass += 1) {
+    const before = out;
+
+    // Fenced code: ``` ... ```, or to the end if never closed.
+    out = out.replace(/```[\s\S]*?```/g, ' ').replace(/```[\s\S]*$/, ' ');
+    // HTML comments: <!-- ... -->, or to the end if never closed.
+    out = out.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<!--[\s\S]*$/, ' ');
+    // Inline code, which renders as literal text rather than a link.
+    out = out.replace(/`[^`\n]*`/g, ' ');
+
+    if (out === before) return out;
+  }
+  // Pathological input. Refusing to guess is the safe direction here: an empty
+  // string means "no reference found", which fails closed.
+  return '';
+};
+
+const prose = stripHidden(body);
 
 const pattern = new RegExp(
   String.raw`\b(${KEYWORDS.join('|')})\b[:\s]+` +
