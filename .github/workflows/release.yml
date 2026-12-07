@@ -7,6 +7,13 @@ name: release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run everything except publishing, to prove the pipeline works'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -23,6 +30,7 @@ jobs:
     permissions:
       contents: write             # create the release, upload the SBOM
       id-token: write             # OIDC — this is what replaces the npm token
+      attestations: write         # write the signed provenance bundle
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,10 +63,28 @@ jobs:
           echo "all five packages are $tag"
 
       - name: Publish with provenance
+        if: github.event_name == 'push'
         run: npm publish --workspaces --provenance --access public
+
+      - name: Say what a dry run skipped
+        if: github.event_name != 'push'
+        run: |
+          echo "::notice::Dry run. Everything above ran for real; npm publish did not."
+          npm publish --workspaces --dry-run --access public
 
       - name: Generate an SBOM
         run: npm sbom --sbom-format spdx > sbom.spdx.json
+
+      # Signed provenance: who built this, from which commit, with which
+      # workflow, attested by Sigstore. npm's --provenance covers the npm
+      # registry; this covers the GitHub release, which is what anyone
+      # downloading a tarball from the Releases page actually gets.
+      - name: Attest the build provenance
+        if: github.event_name == 'push'
+        id: attest
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        with:
+          subject-path: 'packages/*/dist/**/*.js'
 
       # gh release upload needs a release to exist, and pushing a tag does not
       # create one. Create it here, idempotently, rather than discovering at
@@ -71,7 +97,14 @@ jobs:
             || gh release create "$GITHUB_REF_NAME" \
                  --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
 
-      - name: Attach the SBOM to the release
+      - name: Attach the SBOM and the provenance to the release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" sbom.spdx.json --clobber
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          # The .intoto.jsonl name is the in-toto convention, and it is also
+          # the extension OpenSSF Scorecard looks for when deciding whether a
+          # release is signed. The file is a real Sigstore bundle either way.
+          cp "$BUNDLE" "avise-$GITHUB_REF_NAME.intoto.jsonl"
+          gh release upload "$GITHUB_REF_NAME"             sbom.spdx.json "avise-$GITHUB_REF_NAME.intoto.jsonl" --clobber
