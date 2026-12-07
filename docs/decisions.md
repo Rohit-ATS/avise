@@ -191,7 +191,7 @@ Contributor License Agreement.
 
 **What this gives up, precisely.** A CLA assigns the project rights over
 contributions, and the one thing those rights buy is the ability to relicense
-avise itself{EM}to BSL, to SSPL, or to closed. Under DCO that is not possible
+avise itself—to BSL, to SSPL, or to closed. Under DCO that is not possible
 without the agreement of every contributor. Every well-known relicensing
 (MongoDB, Elastic, HashiCorp, Redis) was carried out under a CLA; that is the
 mechanism, not a coincidence. This decision gives up that option.
@@ -209,7 +209,7 @@ nothing to any of those. See decision 18 for where that line falls.
    scenario that requires a great deal to go right first.
 2. Preventing others from hosting avise would need copyleft *and* a CLA, and
    AGPL-class terms would destroy the adoption that makes the project worth
-   open-sourcing{EM}particularly for a tool asking to sit in the path of agents
+   open-sourcing—particularly for a tool asking to sit in the path of agents
    writing to a repository.
 3. The project states that it is free software permanently. Giving up the
    option is what makes that statement mean anything; holding a CLA while
@@ -234,7 +234,7 @@ pressure, and because decision 17 depends on it.
 `better-sqlite3` lives only in `packages/ledger`. `packages/server` depends on
 the `LedgerBackend` interface, with `backend/local.ts` as the SQLite
 implementation behind `createBackend(config)`. That seam is the commercial
-boundary as well as the architectural one{EM}a hosted, multi-tenant backend is a
+boundary as well as the architectural one—a hosted, multi-tenant backend is a
 sibling of `local.ts` and does not have to be in this repository.
 
 | Open, Apache-2.0, DCO | Closed, commercial |
@@ -272,7 +272,7 @@ that never had an issue was never something anyone else could have picked up.
 **What this costs.** With one maintainer it is partly ceremony: you open issues
 to explain changes to yourself. Accepted for two reasons. A gate like this is
 cheap now and expensive to retrofit once other people are contributing and have
-learned that it is optional. And the habit is the valuable part {EM} writing down
+learned that it is optional. And the habit is the valuable part — writing down
 why, before writing the code, is worth something even when the only reader is
 you in March.
 
@@ -280,7 +280,7 @@ you in March.
 version bump. Requiring one would make every security update unmergeable, which
 trades a documentation gap for an unpatched dependency. That is the wrong trade,
 so the exemption is on the bot's *author* identity rather than its branch name
-{EM} a human pushing to a `dependabot/`-named branch is still held to the rule.
+— a human pushing to a `dependabot/`-named branch is still held to the rule.
 
 **Why releases are exempt.** A release publishes changes that were each already
 reviewed against their own issue. It is a publication, not a change.
@@ -304,7 +304,7 @@ Security tab is a number; an issue is work.
 **Why Scorecard is excluded.** Scorecard uploads its results as code scanning
 alerts, and they are a posture score rather than defects. Measured on this
 repository, six of six open alerts were Scorecard's, five at medium or above,
-including `CodeReviewID` {EM} "Found 0/17 approved changesets". Without the
+including `CodeReviewID` — "Found 0/17 approved changesets". Without the
 filter this project would file an issue every morning telling itself it has one
 maintainer, a fact already stated in the README. A bot that reports known
 conditions gets muted within a week, and a muted bot is worse than no bot.
@@ -312,7 +312,7 @@ conditions gets muted within a week, and a muted bot is worse than no bot.
 **Unreadable is not empty.** The alert endpoints can refuse a
 repository-scoped token. The script distinguishes "could not check" from "found
 nothing", reports it as a warning, and in that state will not close existing
-issues {EM} otherwise a token problem would close every open finding as fixed.
+issues — otherwise a token problem would close every open finding as fixed.
 
 ## 21. `conventions`, `issue-link` and `DCO` are required, not advisory
 
@@ -326,8 +326,8 @@ adversarial test pushed a pull request with a `Bad_Branch_Name` branch, a
 `conventions` reported three errors. The pull request could not merge.
 
 But it could not merge because of the *review* rule. `conventions` had nothing
-to do with it. And since `main: review` carries an admin bypass {EM} which is how
-every pull request in this repository currently lands {EM} the actual behaviour
+to do with it. And since `main: review` carries an admin bypass — which is how
+every pull request in this repository currently lands — the actual behaviour
 was: policy violations are reported and then merged.
 
 **The lesson, which is more useful than the fix.** A red check and a blocked

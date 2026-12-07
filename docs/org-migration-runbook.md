@@ -123,7 +123,7 @@ below are product-scoped (`avise-maintainers`, not `maintainers`)—see step 44.
 
 **Write these to a file rather than relying on one shell staying open.** You
 will cross between WSL, Git Bash and new terminals before step 96, and an unset
-`$OLD` does not fail loudly{EM}it expands to nothing and builds a URL that looks
+`$OLD` does not fail loudly—it expands to nothing and builds a URL that looks
 almost right:
 
 ```bash
@@ -215,7 +215,7 @@ imagine you kept the option.
 ### Re-read this now that there is a company
 
 When this step was first written, "you" was a person and the promise was "free
-software forever". Both halves still hold{EM}but a company that intends to build
+software forever". Both halves still hold—but a company that intends to build
 commercial AI products around an open core is the exact situation where the
 closed door starts to hurt, and it is worth being deliberate rather than
 inheriting the earlier answer.
@@ -238,8 +238,8 @@ a closed codebase.
 
 So the honest framing: DCO costs you the option to take avise itself
 proprietary. If "free software forever" is a real commitment rather than a
-current mood, that option is one you want to give up{EM}visibly and
-irreversibly{EM}because the giving-up is what makes the promise worth anything to
+current mood, that option is one you want to give up—visibly and
+irreversibly—because the giving-up is what makes the promise worth anything to
 the people deciding whether to contribute. A CLA on a project promising free
 software forever reads as keeping the door open while saying you won't use it,
 and experienced contributors read it exactly that way.
@@ -675,7 +675,7 @@ cd ~/dev/avise
 ```
 
 Later steps write `cd "$AVISE"` rather than repeating that. **`$AVISE` comes
-from `~/.avise-migration`, which you wrote in step 3** {EM} so the only thing to do
+from `~/.avise-migration`, which you wrote in step 3** — so the only thing to do
 here is source it:
 
 ```bash
@@ -694,7 +694,7 @@ Any step here that mentions a missing file at a path starting with a bare `/`
 means you did not source the file.
 
 If `cd` fails, **stop**. In a pasted multi-line block bash runs the rest anyway,
-in whatever directory you were already in, and the output looks plausible{EM}that
+in whatever directory you were already in, and the output looks plausible—that
 is how you end up reading one clone's status while believing it is the other's.
 
 ```bash
@@ -704,7 +704,7 @@ git log --oneline -1
 ```
 
 Now reconcile with the remote **before** pushing. Someone has usually touched
-the repository in the browser{EM}adding a security policy or a licence through
+the repository in the browser—adding a security policy or a licence through
 GitHub's own UI makes a real commit you do not have:
 
 ```bash
@@ -725,8 +725,8 @@ A `! [rejected] main -> main (fetch first)` on push is the third or fourth row.
 It is not a permissions problem and force-pushing is not the fix.
 
 **The collision to watch for.** If the remote commit *adds* a file you also have
-untracked locally{EM}`SECURITY.md`, `LICENSE`, `CODE_OF_CONDUCT.md` are the usual
-suspects, because GitHub's community-standards UI creates them from templates{EM}
+untracked locally—`SECURITY.md`, `LICENSE`, `CODE_OF_CONDUCT.md` are the usual
+suspects, because GitHub's community-standards UI creates them from templates—
 the merge refuses with *"untracked working tree file would be overwritten"*.
 Do **not** delete your copy. Keep both, then decide:
 
@@ -737,7 +737,7 @@ mv -f SECURITY.md.mine SECURITY.md   # put your version back on top
 git diff SECURITY.md                 # read it: which one is real?
 ```
 
-GitHub's templates are unedited placeholders{EM}the security one ships with
+GitHub's templates are unedited placeholders—the security one ships with
 "Use this section to tell people about which versions..." and a version table of
 `5.1.x` and `4.0.x`. Yours is the real policy. Committing over the template
 keeps the history linear and needs no force-push.
@@ -1095,7 +1095,7 @@ flag is not a way around the rules; it is how you invoke the bypass that is
 already configured. `main: integrity` has no bypass at all, so a failing check
 or a non-linear history still refuses with `--admin`.
 
-After step 62 removes the bypass, drop the flag {EM} by then a second maintainer's
+After step 62 removes the bypass, drop the flag — by then a second maintainer's
 approval is what unblocks the merge, and `--admin` would have nothing to use.
 
 ```bash
@@ -1809,14 +1809,14 @@ tail -15 LICENSE
 
 Two deliberate parts to that string.
 
-**"Vivedly Labs Inc."** {EM} not your personal name. You have an incorporated
+**"Vivedly Labs Inc."** — not your personal name. You have an incorporated
 entity, so the entity should hold the copyright in work it owns. This is the one
 place where incorporation earns its keep immediately: a company can own,
 license, sue and be sued over the code; a person has to do all of that
 personally. Use the exact registered name, including `Inc.`, as it appears on
-the incorporation paperwork{EM}not a shortened trading name.
+the incorporation paperwork—not a shortened trading name.
 
-**"and the avise contributors"** {EM} under DCO, contributors keep their own
+**"and the avise contributors"** — under DCO, contributors keep their own
 copyright. The notice should say so rather than claim everything is the
 company's, because the company does not in fact own contributed code and a
 notice saying otherwise is simply inaccurate.
@@ -1824,7 +1824,7 @@ notice saying otherwise is simply inaccurate.
 **One thing to get straight now, while the answer is easy.** Code you wrote
 before the company existed is yours personally, not the company's, unless you
 assign it. If Vivedly Labs Inc. is to hold this copyright, have the entity
-record that you assigned the pre-existing avise work to it{EM}a one-paragraph
+record that you assigned the pre-existing avise work to it—a one-paragraph
 assignment, signed and dated, kept with the corporate records. It costs nothing
 today and is the thing a diligence process or an acquirer asks for. I am not
 your lawyer and this is not legal advice; it is the gap that is obvious from
@@ -1919,7 +1919,7 @@ npm pack --dry-run -w @avise/cli
 npm pack --dry-run -w @avise/core
 ```
 
-Every package should ship `dist/`, `package.json`, `README.md` and `LICENSE` {EM}
+Every package should ship `dist/`, `package.json`, `README.md` and `LICENSE` —
 nothing else. **Measured here, none of the five did.** Three separate problems,
 all of which this step is supposed to catch:
 
@@ -1945,7 +1945,7 @@ asserts a licence has to carry it.
 
 **3. No `description` on any package.** It is what npmjs.com shows under the
 name, and an empty one reads as abandoned. Write one per package, and a short
-`README.md` while you are there {EM} the package page renders it, and "see the
+`README.md` while you are there — the package page renders it, and "see the
 monorepo" is not a package page.
 
 Re-run `npm pack --dry-run` after each fix. The numbers to check:
@@ -2146,7 +2146,7 @@ would only have surfaced during a real release:
 
 **`gh release upload` needs a release that exists.** Pushing a tag does not
 create one. Without the `gh release create` step above, the publish succeeds,
-the SBOM is generated, and the last step fails with `release not found` {EM} a red
+the SBOM is generated, and the last step fails with `release not found` — a red
 release for a version that is already live and immutable on npm. The create is
 guarded by a `gh release view`, so re-running the workflow does not fail on an
 existing release.
@@ -2205,8 +2205,8 @@ curl -s "https://api.securityscorecards.dev/projects/github.com/$NEW" | jq .scor
 ```
 
 Measured here, straight after phase G: **6.8/10**. Ten checks at 10, including
-`License`, which was 0 an hour earlier. `Code-Review` scores 0 {EM} "Found 0/17
-approved changesets" {EM} which is the single-maintainer cost from step 61 showing
+`License`, which was 0 an hour earlier. `Code-Review` scores 0 — "Found 0/17
+approved changesets" — which is the single-maintainer cost from step 61 showing
 up exactly where it should, and is why the README says so in plain words
 rather than waiting to be asked.
 
@@ -2342,14 +2342,14 @@ missing, the before-and-after JSON is how you find out what.
 
 **The directory did not exist.** `cd ../avise-migration` failed, and because
 bash runs the rest of a pasted block regardless, the `after-*.json` files were
-written into the clone's root instead {EM} where they sat as untracked files,
+written into the clone's root instead — where they sat as untracked files,
 three `git status` entries nobody looked at twice. Create the directory with
 `mkdir -p` and use an absolute path, as above, rather than a relative `cd` that
 can silently land you somewhere else.
 
 **There was no before-snapshot at all.** Step 9 asks for one; it was skipped.
 `repos/Rohit-ATS/avise` now redirects to the new location, so the old state
-cannot be read back {EM} this is the one artefact in the whole runbook that cannot
+cannot be read back — this is the one artefact in the whole runbook that cannot
 be reconstructed afterwards. If you are reading this before starting, go and do
 step 9. If you are reading it after, the fallback is to verify each item on
 step 22's list live, which does work: secrets, rulesets, app installations,
@@ -2433,8 +2433,8 @@ What you will **not** have, and should not pretend otherwise:
 - **Users.** None of this makes the tool good.
 - **A benchmark number.** `bench/` is still scaffold-only. `subset-v1.json`,
   `baseline-v1.md` and `failure-taxonomy-v1.md` do not exist.
-- **A published package.** The five are *publishable* {EM} licence, description,
-  README, `publishConfig`, a verified tarball {EM} and nothing is on npm. Steps 83
+- **A published package.** The five are *publishable* — licence, description,
+  README, `publishConfig`, a verified tarball — and nothing is on npm. Steps 83
   and 84 need `npm login` and the npmjs.com web interface, so they cannot be
   scripted. `@avise` was still unclaimed when last checked, which is a race you
   do not want to lose.

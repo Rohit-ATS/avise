@@ -104,7 +104,7 @@ Signed-off-by: Your Name <your.email@example.com>
 ```
 
 This is the [Developer Certificate of
-Origin](https://developercertificate.org/){EM}a statement that you wrote the
+Origin](https://developercertificate.org/)—a statement that you wrote the
 change, or otherwise have the right to submit it under this project's licence.
 It is one flag, not a legal document to sign, and a `DCO` check on your pull
 request enforces it.

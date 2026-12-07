@@ -205,8 +205,8 @@ goes red stops nothing unless it is on this list.
 
 **The last three were advisory until decision 21.** They ran, they went red,
 and the merge went through anyway. The adversarial test in the migration
-runbook looked like it proved otherwise {EM} a pull request with a bad branch
-name, a bad commit subject and a committed `.exe` was refused {EM} but it was
+runbook looked like it proved otherwise — a pull request with a bad branch
+name, a bad commit subject and a committed `.exe` was refused — but it was
 refused by the *review* rule, not by `conventions`. Since every pull request
 here currently lands by admin merge, which bypasses exactly that rule, the
 policy was decorative.
@@ -224,8 +224,8 @@ with the three-claim limit and the `Fixes #n` requirement, because people arrive
 at an issue from a search result and not from `CONTRIBUTING.md`.
 
 It stays quiet in two cases: when the issue body already explains `/assign`
-{EM} which the ones filed by `alerts-to-issues.mjs` and `file-proposals.mjs` do
-{EM} and when the issue was assigned at the moment it was opened, where an
+— which the ones filed by `alerts-to-issues.mjs` and `file-proposals.mjs` do
+— and when the issue was assigned at the moment it was opened, where an
 invitation to claim it would be wrong rather than merely repetitive. A bot that
 repeats itself gets tuned out, and its useful messages go with it.
 
