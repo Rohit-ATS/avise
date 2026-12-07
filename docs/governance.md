@@ -357,3 +357,5 @@ circumstances in which it would be revisited.
 
 At the organization level, `web_commit_signoff_required` is on, so commits made
 through GitHub's web editor carry a sign-off automatically.
+
+<!-- adversarial test for the issue-link gate; this branch is closed, not merged -->
