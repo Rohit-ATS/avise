@@ -1,0 +1,71 @@
+# Tell people, on the page they are actually looking at, that they can claim
+# the issue. /assign needs no permission and no maintainer in the loop, but you
+# only learn that from CONTRIBUTING.md — and nobody arriving from a search
+# result or a "good first issue" list reads CONTRIBUTING.md first.
+#
+# Deliberately quiet in two cases, because a bot that repeats itself gets
+# tuned out and then its useful messages go with it.
+name: issue-welcome
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-welcome-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue = context.payload.issue;
+
+            // Already assigned at the moment it was opened: an invitation to
+            // claim it would be wrong, not merely redundant.
+            if ((issue.assignees || []).length > 0) {
+              core.summary.addRaw(`#${issue.number} was assigned on creation; no invitation posted.`).write();
+              return;
+            }
+
+            // Issues filed by alerts-to-issues.mjs and file-proposals.mjs
+            // already carry this instruction in the body. Saying it again
+            // underneath reads as a broken bot.
+            if (/\/assign/.test(issue.body || '')) {
+              core.summary.addRaw(`#${issue.number} already explains /assign in its body; no duplicate posted.`).write();
+              return;
+            }
+
+            const body = [
+              '**Comment `/assign` to get this issue assigned to you.**',
+              '',
+              'Anyone can. No permission needed, no maintainer in the loop — the bot',
+              'picks it up within a minute. `/unassign` releases it again if you change',
+              'your mind, and nobody will mind.',
+              '',
+              'A few things worth knowing before you start:',
+              '',
+              '- You can hold **three** open issues at once. The limit exists so that',
+              '  claimed-and-forgotten issues do not pile up looking handled.',
+              '- Your pull request must say `Fixes #' + issue.number + '` in its description.',
+              '  That is a required check, and it is how this issue closes itself.',
+              '- `/help` on any issue lists the rest of the commands.',
+              '',
+              'The full version is in [`CONTRIBUTING.md`](https://github.com/' + owner + '/' + repo + '/blob/main/CONTRIBUTING.md).',
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: issue.number, body,
+            });
+            core.summary.addRaw(`Invited claims on #${issue.number}.`).write();

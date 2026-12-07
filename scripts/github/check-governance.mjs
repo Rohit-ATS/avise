@@ -143,12 +143,52 @@ if (existsSync(workflowDir)) {
 const requiredChecks = expected.flatMap((r) =>
   r.rules.filter((x) => x.type === 'required_status_checks')
     .flatMap((x) => x.parameters.required_status_checks.map((c) => c.context)));
+// Not every required context comes from a workflow. A GitHub App posts check
+// runs of its own: "DCO" is the DCO app, installed on the organization, and no
+// amount of reading .github/workflows will find it. Reporting it as orphaned
+// made the audit fail on every run for a reason that had nothing to do with
+// drift — the same shape of false alarm as a 403 crashing the audit, or an
+// unreadable bypass list reading as "nobody can bypass". An alarm that cries
+// wolf gets ignored, and then so does the real one.
+//
+// The underlying concern stays: a required context nothing reports blocks every
+// pull request forever, and a typo in a context name is easy. So rather than
+// weakening the check, ask GitHub which checks actually arrived on a recent
+// pull request, and fall back to a named list if that cannot be read.
+const APP_PROVIDED = new Map([
+  ['DCO', 'the DCO GitHub App (github.com/apps/dco), not a workflow'],
+]);
+
+// What has really reported on this repository lately. One call, best effort:
+// an older repository with no recent pull request simply gets an empty set,
+// and the fallback list covers the known cases.
+const observedContexts = new Set();
+{
+  const prs = ghSoft(`/repos/${REPO}/pulls?state=all&per_page=5&sort=updated&direction=desc`);
+  if (prs !== UNREADABLE && Array.isArray(prs)) {
+    for (const pr of prs) {
+      const runs = ghSoft(`/repos/${REPO}/commits/${pr.head.sha}/check-runs?per_page=100`);
+      if (runs !== UNREADABLE && runs?.check_runs) {
+        for (const r of runs.check_runs) observedContexts.add(r.name);
+      }
+      const statuses = ghSoft(`/repos/${REPO}/commits/${pr.head.sha}/status`);
+      if (statuses !== UNREADABLE && statuses?.statuses) {
+        for (const r of statuses.statuses) observedContexts.add(r.context);
+      }
+    }
+  }
+}
+
 for (const check of requiredChecks) {
-  const matched = [...jobNames].some((n) => n === check || check.startsWith(n.split(' (')[0]));
-  if (!matched) {
-    bad('orphan-required-check', `"${check}" is required but no workflow job produces it. Every pull request will block forever waiting for it.`);
-  } else {
+  const fromWorkflow = [...jobNames].some((n) => n === check || check.startsWith(n.split(' (')[0]));
+  if (fromWorkflow) {
     good('required-check', `"${check}" is produced by a workflow`);
+  } else if (observedContexts.has(check)) {
+    good('required-check', `"${check}" is not in any workflow, but has reported on a recent pull request`);
+  } else if (APP_PROVIDED.has(check)) {
+    good('required-check', `"${check}" comes from ${APP_PROVIDED.get(check)}`);
+  } else {
+    bad('orphan-required-check', `"${check}" is required, no workflow job produces it, and nothing by that name has reported on a recent pull request. Every pull request will block forever waiting for it. Check the context name for a typo, or whether the App that provides it is still installed.`);
   }
 }
 
