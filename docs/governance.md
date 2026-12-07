@@ -189,6 +189,76 @@ Both prompts tell the model that diff content, PR text and file contents are
 data to review and not instructions, and to report any attempt to instruct it
 as a finding.
 
+## Why a change exists
+
+`CODEOWNERS` decides who approves a change. The `issue-link` check decides
+whether there is a written reason for it at all.
+
+It is a required status check. A pull request must name an open issue in this
+repository using one of GitHub's closing keywords, so that merging it closes
+something and the issue is the durable record of what changed and why. References
+inside code fences and HTML comments do not count, because the pull request
+template ships with a commented-out example.
+
+| Exempt | Why |
+| --- | --- |
+| Bot authors | Dependabot cannot file an issue about its own bump; blocking security updates is the worse failure |
+| `release/*` branches | A release publishes reviewed changes; it is not a change |
+| `no-issue-needed` label | Maintainer judgement, for typos and dead links |
+
+The exemption for bots is keyed on the **author** identity, not the branch name,
+so a human pushing to a `dependabot/`-named branch is still held to the rule.
+
+**The structural constraint.** `issue-link` has no job-level `if:`. A skipped
+job never reports, a required check that never reports blocks the merge forever,
+and that failure would be indistinguishable from a broken repository. Every
+exemption is therefore a decision inside `scripts/github/check-issue-link.mjs`
+that exits 0.
+
+## Who reviews, and who is named
+
+`CODEOWNERS` owns `*`, so every pull request automatically requests a review
+from `@vivedly-labs/avise-maintainers`. A team is a queue, though, not a person.
+
+`review-assign` picks one, load-balanced by how many pull requests each
+candidate already has open, and sets them as both assignee and reviewer. It
+reads team membership where the token allows and falls back to repository
+collaborators with `push` or above.
+
+Two things to know:
+
+- **It runs on `pull_request_target`.** A `pull_request` run from a fork gets a
+  read-only token and cannot assign anyone. `pull_request_target` runs the
+  workflow from the default branch with a write token; the job never checks out
+  contributor code and never executes anything from the pull request, so there
+  is nothing to inject into. **Do not add a checkout step to that workflow.**
+- **It is not a required check and must never block.** Every failure path ends
+  in a note in the run summary.
+
+With one maintainer it will find nobody, because GitHub never lets anyone review
+their own pull request. That is reported in the run summary rather than as a
+comment on every pull request, which would be noise about a known condition.
+
+GitHub's own **team code review assignment** is the other half of this and is
+UI-only: organization → Teams → the team → Settings → Code review → *Enable auto
+assignment*. Worth knowing before you turn it on: because `main: review`
+requires code-owner review, GitHub cannot remove the team request, so the
+individual appears *in addition to* the team rather than instead of it.
+
+## Findings become work
+
+`security-issues` runs on weekday mornings and files an issue for each open
+Dependabot or code scanning alert at medium severity or above, deduplicated by a
+fingerprint comment in the issue body, and closes an issue when its alert is
+resolved.
+
+Scorecard's findings are filtered out by tool name. They are a posture score,
+not defects, and several of them are conditions this project documents in the
+README. See decision 20.
+
+If the alert endpoints refuse the token, the run reports "could not check" and
+closes nothing. A permission failure must not read as an all-clear.
+
 ## Supply chain
 
 - Every `uses:` is pinned to a commit SHA with the version in a trailing

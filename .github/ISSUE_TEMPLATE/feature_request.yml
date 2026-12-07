@@ -1,0 +1,69 @@
+name: Feature request
+description: Something avise should do that it does not do yet
+labels: [enhancement, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Use this one for features that live within the existing surface.**
+
+        If what you want needs a new MCP tool, a new scope kind, a new
+        operation, or a new runtime dependency, use **Design change** instead —
+        those are capped at 8 / 7 / 6 and two dependencies on purpose, and
+        changing a cap is a different conversation.
+
+        Every pull request has to name an issue it closes, so this is also the
+        place the reasoning gets recorded. Someone else may pick it up: comment
+        `/assign` on an issue to claim it.
+  - type: textarea
+    id: situation
+    attributes:
+      label: What you are trying to do
+      description: |
+        The situation, not the feature. What are you doing when you hit this,
+        and what happens instead of what you wanted?
+      placeholder: |
+        Two agents in separate worktrees both want to edit the same test file.
+        avise blocks the second one, which is correct, but I cannot tell from
+        the refusal whether waiting will help or whether I should re-plan.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: What you do today instead
+      description: |
+        If there is a workaround, say what it costs. "Nothing, I gave up" is a
+        useful answer and more honest than inventing one.
+    validations:
+      required: true
+  - type: textarea
+    id: shape
+    attributes:
+      label: What a fix might look like
+      description: |
+        Optional, and please do not feel you need an implementation. A rough
+        shape helps whoever claims this; a wrong guess is better than silence
+        because it shows what you expected.
+    validations:
+      required: false
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Does this stay inside the lines?
+      description: |
+        These are recorded with their reasoning in
+        [`docs/decisions.md`](../../docs/decisions.md). If you are not sure,
+        leave them unticked and say so — a maintainer will work it out.
+      options:
+        - label: It needs no new MCP tool, scope kind, or operation (the 8 / 7 / 6)
+        - label: It needs no new runtime dependency
+        - label: No conflict verdict would depend on mission text
+        - label: It does not make the referee call a model, or depend on one
+        - label: It does not require `packages/core` to touch the filesystem, network, or a database
+  - type: textarea
+    id: anything-else
+    attributes:
+      label: Anything else
+      validations:
+        required: false

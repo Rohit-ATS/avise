@@ -1,0 +1,149 @@
+# Give every pull request a named reviewer, not just a team.
+#
+# CODEOWNERS already requests a review from @vivedly-labs/avise-maintainers on
+# every pull request, because `*` is owned. A team request is not a person
+# though: it sits in a queue nobody owns. This picks someone.
+#
+# Why `pull_request_target` and not `pull_request`: a `pull_request` run from a
+# fork gets a read-only token and cannot assign anyone, so the feature would
+# work only for branches in this repository. `pull_request_target` runs the
+# workflow definition from the DEFAULT BRANCH with a write token, and this job
+# never checks out contributor code and never runs anything from the pull
+# request — so there is nothing for a fork to inject into. Do not add a
+# checkout step here.
+#
+# This is NOT a required check and must never block a merge. Every failure
+# path below ends in a note, not an error.
+name: review-assign
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-assign-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  assign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write          # assignees live on the issues API
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const TEAMS = ['avise-maintainers', 'avise-core-approvers', 'avise-reviewers'];
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const author = (pr.user?.login || '').toLowerCase();
+            const notes = [];
+
+            if (pr.draft) {
+              core.summary.addRaw('Draft pull request; nobody assigned yet.').write();
+              return;
+            }
+
+            // Who could review? Prefer team membership. GITHUB_TOKEN has no
+            // organization permissions, so this is expected to 403 — fall back
+            // to repository collaborators with push or above, which is the same
+            // population for our purposes and readable with a repo token.
+            let candidates = new Set();
+            let source = null;
+
+            for (const team_slug of TEAMS) {
+              try {
+                const r = await github.paginate(github.rest.teams.listMembersInOrg, {
+                  org: owner, team_slug, per_page: 100,
+                });
+                r.forEach((m) => candidates.add(m.login));
+                source = 'teams';
+              } catch (e) {
+                notes.push(`could not read team ${team_slug} (${e.status || '?'})`);
+              }
+            }
+
+            if (candidates.size === 0) {
+              try {
+                const r = await github.paginate(github.rest.repos.listCollaborators, {
+                  owner, repo, permission: 'push', per_page: 100,
+                });
+                r.forEach((c) => candidates.add(c.login));
+                source = 'collaborators';
+              } catch (e) {
+                notes.push(`could not read collaborators (${e.status || '?'})`);
+              }
+            }
+
+            // GitHub refuses to request a review from the author, and silently.
+            // Filter them out here so the reason is visible in the log.
+            const eligible = [...candidates].filter((login) =>
+              login.toLowerCase() !== author && !login.toLowerCase().endsWith('[bot]'));
+
+            if (eligible.length === 0) {
+              // The single-maintainer case. Not an error, and not worth a
+              // comment on every pull request — write it to the run summary.
+              core.summary
+                .addHeading('No reviewer assigned', 3)
+                .addRaw([
+                  `Candidates found: ${candidates.size} (via ${source || 'nothing'}).`,
+                  `Author @${pr.user?.login} is excluded: GitHub never lets anyone review their own pull request.`,
+                  '',
+                  'With one maintainer there is nobody else to assign, which is the',
+                  'documented state of this project — see "Who maintains this" in the',
+                  'README. The admin bypass on `main: review` is what lets this merge.',
+                  notes.length ? '' : null,
+                  notes.length ? 'Notes: ' + notes.join('; ') : null,
+                ].filter((l) => l !== null).join('\n'))
+                .write();
+              return;
+            }
+
+            // Load balance: fewest open pull requests already assigned to them.
+            const load = {};
+            for (const login of eligible) {
+              try {
+                const q = `repo:${owner}/${repo} is:pr is:open assignee:${login}`;
+                const r = await github.rest.search.issuesAndPullRequests({ q, per_page: 1 });
+                load[login] = r.data.total_count;
+              } catch {
+                load[login] = 0;
+              }
+            }
+            eligible.sort((a, b) => load[a] - load[b] || a.localeCompare(b));
+            const chosen = eligible[0];
+
+            // Assignee and reviewer are different things. The assignee is who
+            // owns getting this moved; the review request is what the ruleset
+            // counts. Do both, and do not let one failing hide the other.
+            let assigned = false, requested = false;
+
+            try {
+              await github.rest.issues.addAssignees({
+                owner, repo, issue_number: pr.number, assignees: [chosen],
+              });
+              assigned = true;
+            } catch (e) { notes.push(`assign failed (${e.status || '?'})`); }
+
+            try {
+              await github.rest.pulls.requestReviewers({
+                owner, repo, pull_number: pr.number, reviewers: [chosen],
+              });
+              requested = true;
+            } catch (e) { notes.push(`review request failed (${e.status || '?'})`); }
+
+            core.summary
+              .addHeading('Reviewer', 3)
+              .addRaw([
+                `Chose @${chosen} from ${eligible.length} eligible (via ${source}).`,
+                `Open pull requests already assigned: ${JSON.stringify(load)}`,
+                `Assignee set: ${assigned}. Review requested: ${requested}.`,
+                notes.length ? 'Notes: ' + notes.join('; ') : '',
+              ].join('\n'))
+              .write();
