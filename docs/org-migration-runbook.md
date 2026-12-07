@@ -1081,8 +1081,25 @@ gh pr create --repo "$NEW" --fill
 
 ## Step 43 — Merge it
 
+**Note the `--admin`.** Without it `gh` refuses:
+
+```
+X Pull request vivedly-labs/avise#7 is not mergeable: the base branch policy
+  prohibits the merge.
+```
+
+That is the review rule, and it is working. `main: review` grants admins a
+`pull_request` bypass precisely so one person can merge their own work (see
+step 61), but `gh` will not use an available bypass unless you ask for it. The
+flag is not a way around the rules; it is how you invoke the bypass that is
+already configured. `main: integrity` has no bypass at all, so a failing check
+or a non-linear history still refuses with `--admin`.
+
+After step 62 removes the bypass, drop the flag {EM} by then a second maintainer's
+approval is what unblocks the merge, and `--admin` would have nothing to use.
+
 ```bash
-gh pr merge --repo "$NEW" --squash --delete-branch
+gh pr merge --repo "$NEW" --squash --delete-branch --admin
 git switch main && git pull
 ```
 
@@ -1396,7 +1413,7 @@ gh pr view --repo "$NEW" --json reviewRequests --jq '.reviewRequests'
 ## Step 60 — Merge it and re-audit
 
 ```bash
-gh pr merge --repo "$NEW" --squash --delete-branch
+gh pr merge --repo "$NEW" --squash --delete-branch --admin
 node scripts/github/check-governance.mjs
 ```
 
@@ -1895,13 +1912,45 @@ npm pack --dry-run -w @avise/cli
 npm pack --dry-run -w @avise/core
 ```
 
-Every package should ship `dist/`, `package.json`, `README.md` and `LICENSE` —
-nothing else. If `src/`, `node_modules/` or test files appear, add a `files`
-array to the package:
+Every package should ship `dist/`, `package.json`, `README.md` and `LICENSE` {EM}
+nothing else. **Measured here, none of the five did.** Three separate problems,
+all of which this step is supposed to catch:
+
+**1. Compiled test files were in the tarball.** A `files: ["dist"]` array does
+not help, because the tests compile *into* `dist`. `@avise/core` was shipping
+twelve test artifacts. Negate them:
 
 ```json
-"files": ["dist", "README.md", "LICENSE"]
+"files": ["dist", "README.md", "LICENSE", "!dist/**/*.test.*"]
 ```
+
+**2. No licence text in any tarball.** npm picks up `LICENSE` and `README.md`
+automatically, but only from the **package's own directory**. It does not look
+up at the repository root. So every package claimed `"license": "Apache-2.0"`
+and shipped no licence at all. Copy the file into each one:
+
+```bash
+for d in core ledger server cli hooks; do cp LICENSE "packages/$d/LICENSE"; done
+```
+
+Duplicating an 11 kB file five times feels wrong and is correct: a tarball that
+asserts a licence has to carry it.
+
+**3. No `description` on any package.** It is what npmjs.com shows under the
+name, and an empty one reads as abandoned. Write one per package, and a short
+`README.md` while you are there {EM} the package page renders it, and "see the
+monorepo" is not a package page.
+
+Re-run `npm pack --dry-run` after each fix. The numbers to check:
+
+```bash
+for p in core ledger server cli hooks; do
+  out=$(npm pack --dry-run -w "@avise/$p" 2>&1)
+  echo "$p: $(echo "$out" | grep -c 'dist/.*test') tests, $(echo "$out" | grep -c LICENSE) licence, $(echo "$out" | grep -c README.md) readme"
+done
+```
+
+Want `0 tests, 1 licence, 1 readme` on every line.
 
 ## Step 80 — Add the licence to the README
 
@@ -1931,7 +1980,7 @@ git commit -m "docs, build: Apache-2.0, and make the packages publishable"
 git push -u origin docs/license-apache-2
 gh pr create --repo "$NEW" --fill
 gh pr checks --repo "$NEW" --watch
-gh pr merge --repo "$NEW" --squash --delete-branch
+gh pr merge --repo "$NEW" --squash --delete-branch --admin
 ```
 
 ## Step 82 — Confirm GitHub detects the licence
@@ -2002,6 +2051,10 @@ for a package that does not exist. Two ways round it:
 
 ```bash
 cat > .github/workflows/release.yml <<'YAML'
+# Publishing is the one place where a stolen credential ships code straight to
+# users, with no branch protection in the way. So there is no credential: npm
+# trusts this workflow in this repository over OIDC, and there is no
+# NODE_AUTH_TOKEN anywhere in this file. That absence is the point.
 name: release
 
 on:
@@ -2011,15 +2064,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false      # never cancel a publish half-done
+
 jobs:
   publish:
     runs-on: ubuntu-latest
-    environment: release          # the 10-minute wait timer from step 46
+    environment: release          # the wait timer from step 46 is the abort window
     timeout-minutes: 20
     permissions:
-      contents: write             # upload release assets
+      contents: write             # create the release, upload the SBOM
       id-token: write             # OIDC — this is what replaces the npm token
-      attestations: write         # build provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2028,10 +2084,28 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
+          cache: npm
           registry-url: 'https://registry.npmjs.org'
 
       - run: npm ci
       - run: npm test
+
+      # A mistyped tag would otherwise publish whatever version happens to be
+      # in the packages, under a release named something else. npm versions are
+      # immutable, so this is not a mistake you can take back.
+      - name: Refuse to publish if the tag does not match the packages
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          fail=0
+          for d in core ledger server cli hooks; do
+            got=$(node -p "require('./packages/$d/package.json').version")
+            if [ "$got" != "$tag" ]; then
+              echo "::error::packages/$d is $got but the tag says $tag"
+              fail=1
+            fi
+          done
+          [ "$fail" = 0 ] || exit 1
+          echo "all five packages are $tag"
 
       - name: Publish with provenance
         run: npm publish --workspaces --provenance --access public
@@ -2039,15 +2113,46 @@ jobs:
       - name: Generate an SBOM
         run: npm sbom --sbom-format spdx > sbom.spdx.json
 
+      # gh release upload needs a release to exist, and pushing a tag does not
+      # create one. Create it here, idempotently, rather than discovering at
+      # publish time that the upload has nothing to attach to.
+      - name: Create the release if the tag does not have one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" \
+                 --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+
       - name: Attach the SBOM to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.ref_name }}" sbom.spdx.json --clobber
+        run: gh release upload "$GITHUB_REF_NAME" sbom.spdx.json --clobber
 YAML
 ```
 
 **Note there is no `NODE_AUTH_TOKEN` anywhere in that file.** That absence is
 the entire point.
+
+Two things in there that an earlier draft of this step got wrong, both of which
+would only have surfaced during a real release:
+
+**`gh release upload` needs a release that exists.** Pushing a tag does not
+create one. Without the `gh release create` step above, the publish succeeds,
+the SBOM is generated, and the last step fails with `release not found` {EM} a red
+release for a version that is already live and immutable on npm. The create is
+guarded by a `gh release view`, so re-running the workflow does not fail on an
+existing release.
+
+**Nothing checked the tag against the packages.** `npm publish` ships whatever
+version is in `package.json`, not what the tag says. Tag `v0.2.0` while the
+packages still read `0.1.0` and you publish `0.1.0`, under a GitHub release
+called `v0.2.0`, and npm versions cannot be replaced or re-pointed. The guard
+step compares all five and refuses before anything is published.
+
+The `environment: release` line is the other safety net: the wait timer from
+step 46 means a publish you regret has a window in which you can cancel the
+run.
 
 ## Step 86 — Add the badges
 
