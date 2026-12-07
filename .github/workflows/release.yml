@@ -48,7 +48,11 @@ jobs:
       # A mistyped tag would otherwise publish whatever version happens to be
       # in the packages, under a release named something else. npm versions are
       # immutable, so this is not a mistake you can take back.
+      # Only meaningful on a tag push. On a workflow_dispatch GITHUB_REF_NAME is
+      # the branch, so there is no version to agree with and the guard would
+      # compare every package against the literal string "main".
       - name: Refuse to publish if the tag does not match the packages
+        if: github.event_name == 'push'
         run: |
           tag="${GITHUB_REF_NAME#v}"
           fail=0
@@ -70,6 +74,7 @@ jobs:
         if: github.event_name != 'push'
         run: |
           echo "::notice::Dry run. Everything above ran for real; npm publish did not."
+          echo "::notice::The tag/version guard was skipped: a dispatch has no tag to check."
           npm publish --workspaces --dry-run --access public
 
       - name: Generate an SBOM
@@ -89,7 +94,9 @@ jobs:
       # gh release upload needs a release to exist, and pushing a tag does not
       # create one. Create it here, idempotently, rather than discovering at
       # publish time that the upload has nothing to attach to.
+      # A dispatch has no tag, so --verify-tag would fail here too.
       - name: Create the release if the tag does not have one
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
