@@ -1,7 +1,6 @@
 {
   "name": "@avise/core",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -16,10 +15,28 @@
     "./schema.sql": "./dist/schema.sql"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE",
+    "!dist/**/*.test.*"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
     "test": "npm run build && node --test \"dist/**/*.test.js\""
-  }
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vivedly-labs/avise.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://github.com/vivedly-labs/avise#readme",
+  "bugs": {
+    "url": "https://github.com/vivedly-labs/avise/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "description": "The avise conflict referee: a deterministic scope-overlap matrix. No I/O, no model call."
 }
