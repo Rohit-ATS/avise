@@ -23,6 +23,58 @@ A bot replies within a minute or so. Rules it enforces:
   unclaimed ones, because they look handled.
 - If nothing has happened on a claim for two weeks, a maintainer may release it.
 
+## Every change names an issue
+
+**A pull request must say which issue it closes.** The `issue-link` check is
+required, and it fails a pull request whose description has no closing keyword
+pointing at an open issue in this repository:
+
+```
+Fixes #123
+```
+
+Accepted keywords: `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`,
+`resolve`, `resolves`, `resolved`. A bare `#123` does not count, because it does
+not close anything. Neither does a reference inside a code fence or an HTML
+comment — the template ships with a commented example and that must not satisfy
+the check.
+
+**No issue yet? Open one first.** That is the point rather than a side effect:
+the issue is where what is changing and why gets written down, and it is what
+you can still find in six months from a search, a release note or a `git log`
+message. A pull request title is not a place reasoning fits.
+
+| What you have | Template |
+| --- | --- |
+| Something is broken | **Bug report** |
+| Something should exist, inside the current surface | **Feature request** |
+| It needs a new MCP tool, scope kind, operation, or dependency | **Design change** |
+
+Once it exists, anyone can claim it with `/assign` — see **Claiming work**
+above. You do not have to be the person who opened it.
+
+**Three exemptions, and they are the whole list:**
+
+- **Bots.** Dependabot cannot open an issue describing its own version bump,
+  and a gate that makes security updates unmergeable is worse than an
+  undocumented bump.
+- **`release/*` branches.** A release publishes changes that were each already
+  reviewed; it is not itself a change.
+- **The `no-issue-needed` label**, which a maintainer adds. For a typo, a dead
+  link, a wrong word. If you find yourself reaching for it often, the threshold
+  is wrong and that is worth an issue of its own.
+
+## Who reviews it
+
+You do not pick. `CODEOWNERS` requests a review from the owning team
+automatically, and `review-assign` then picks a specific person from that team,
+load-balanced by how many pull requests they already have open.
+
+Nobody reviews their own pull request — GitHub does not permit it under any
+setting. While this project has one maintainer, `review-assign` will find
+nobody to assign and will say so in its run summary rather than commenting on
+every pull request. See **Who maintains this** in the README.
+
 ## Making a change
 
 ```sh

@@ -252,6 +252,68 @@ as it likes **as a client of** avise. It may not do so inside it.
 
 ---
 
+## 19. Every change names an issue, enforced as a required check
+
+**Decision.** A pull request must reference an open issue in this repository
+with a closing keyword. The `issue-link` check is required to merge. Bots,
+`release/*` branches and a maintainer-applied `no-issue-needed` label are the
+only exemptions.
+
+**Why.** The reasoning for a change has to live somewhere a person can find it
+later, and a pull request title is not that place. This file records the large
+decisions; everything below that threshold had no home at all. An issue is
+searchable, linkable from a release note, referenced from `git log`, and
+crucially it exists *before* the code, so a bad idea can be argued about for the
+price of a comment rather than the price of a review.
+
+It also makes the work claimable. `/assign` operates on issues, so a change
+that never had an issue was never something anyone else could have picked up.
+
+**What this costs.** With one maintainer it is partly ceremony: you open issues
+to explain changes to yourself. Accepted for two reasons. A gate like this is
+cheap now and expensive to retrofit once other people are contributing and have
+learned that it is optional. And the habit is the valuable part {EM} writing down
+why, before writing the code, is worth something even when the only reader is
+you in March.
+
+**Why bots are exempt.** Dependabot cannot open an issue describing its own
+version bump. Requiring one would make every security update unmergeable, which
+trades a documentation gap for an unpatched dependency. That is the wrong trade,
+so the exemption is on the bot's *author* identity rather than its branch name
+{EM} a human pushing to a `dependabot/`-named branch is still held to the rule.
+
+**Why releases are exempt.** A release publishes changes that were each already
+reviewed against their own issue. It is a publication, not a change.
+
+**The failure mode we designed around.** A required check that skips does not
+report, and a required check that does not report blocks the pull request
+forever. So the workflow has no job-level `if:` at all: it always runs, and
+every exemption is a decision inside the script that exits 0.
+
+## 20. Scanner findings become issues; posture findings do not
+
+**Decision.** A daily job files an issue for each open Dependabot or code
+scanning alert at medium severity or above. Findings from OpenSSF Scorecard are
+filtered out by tool name.
+
+**Why file them.** Dependabot's pull request fixes a version; it does not record
+a decision. A finding with no patch available, or one deliberately not taken,
+leaves no trace that anyone can claim, discuss or disagree with. An alert in the
+Security tab is a number; an issue is work.
+
+**Why Scorecard is excluded.** Scorecard uploads its results as code scanning
+alerts, and they are a posture score rather than defects. Measured on this
+repository, six of six open alerts were Scorecard's, five at medium or above,
+including `CodeReviewID` {EM} "Found 0/17 approved changesets". Without the
+filter this project would file an issue every morning telling itself it has one
+maintainer, a fact already stated in the README. A bot that reports known
+conditions gets muted within a week, and a muted bot is worse than no bot.
+
+**Unreadable is not empty.** The alert endpoints can refuse a
+repository-scoped token. The script distinguishes "could not check" from "found
+nothing", reports it as a warning, and in that state will not close existing
+issues {EM} otherwise a token problem would close every open finding as fixed.
+
 ## Deliberately not built in v0.1
 
 Dashboard or any UI. Cross-machine team mode (the HTTP transport is the
