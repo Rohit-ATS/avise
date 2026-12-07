@@ -1,7 +1,6 @@
 {
   "name": "@avise/ledger",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -15,7 +14,10 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE",
+    "!dist/**/*.test.*"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -27,5 +29,20 @@
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13"
-  }
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vivedly-labs/avise.git",
+    "directory": "packages/ledger"
+  },
+  "homepage": "https://github.com/vivedly-labs/avise#readme",
+  "bugs": {
+    "url": "https://github.com/vivedly-labs/avise/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "description": "SQLite-backed append-only event store and advisory lease table for avise."
 }

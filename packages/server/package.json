@@ -1,7 +1,6 @@
 {
   "name": "@avise/server",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -18,7 +17,10 @@
     "avise-server": "./dist/bin.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE",
+    "!dist/**/*.test.*"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -28,5 +30,20 @@
     "@avise/core": "0.1.0",
     "@avise/ledger": "0.1.0",
     "@modelcontextprotocol/sdk": "^1.12.0"
-  }
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vivedly-labs/avise.git",
+    "directory": "packages/server"
+  },
+  "homepage": "https://github.com/vivedly-labs/avise#readme",
+  "bugs": {
+    "url": "https://github.com/vivedly-labs/avise/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "description": "MCP server exposing avise to any MCP-capable coding agent."
 }

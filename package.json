@@ -22,5 +22,14 @@
   },
   "allowScripts": {
     "better-sqlite3@12.11.1": true
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vivedly-labs/avise.git"
+  },
+  "homepage": "https://github.com/vivedly-labs/avise#readme",
+  "bugs": {
+    "url": "https://github.com/vivedly-labs/avise/issues"
   }
 }
