@@ -316,6 +316,79 @@ export class Ledger {
     this.db.prepare('UPDATE agents SET last_seen_at = ? WHERE id = ?').run(Date.now(), agentId);
   }
 
+  // ------------------------------------------------------------ credentials
+  //
+  // The ledger stores credential HASHES and nothing else. It never generates a
+  // token and never sees a plaintext one except as an argument it immediately
+  // hashes away — generation lives in packages/server/src/auth.ts, which is the
+  // single place that handles secret material.
+
+  /**
+   * Records the sha256 of an agent's bearer token, replacing any previous one.
+   *
+   * Takes the hash, not the token: a caller that cannot produce a hash has no
+   * business issuing a credential, and this way no secret ever crosses into
+   * the storage layer.
+   */
+  setAgentTokenHash(agentId: string, tokenSha256: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO agent_tokens (agent_id, token_sha256, issued_at, last_used_at)
+         VALUES (?, ?, ?, NULL)
+         ON CONFLICT(agent_id) DO UPDATE SET token_sha256 = excluded.token_sha256,
+                                             issued_at    = excluded.issued_at,
+                                             last_used_at = NULL`,
+      )
+      .run(agentId, tokenSha256, Date.now());
+    // Deliberately records that a credential exists, never its value.
+    this.appendEvent(agentId, 'agent.token.issued', { agentId });
+  }
+
+  /**
+   * Resolves a token hash to the agent it belongs to, or null.
+   *
+   * One indexed probe on a UNIQUE index. Comparing hashes by equality is safe:
+   * an attacker who can already supply a candidate hash has the preimage.
+   */
+  agentIdForTokenHash(tokenSha256: string): string | null {
+    const row = this.db
+      .prepare('SELECT agent_id FROM agent_tokens WHERE token_sha256 = ?')
+      .get(tokenSha256) as { agent_id: string } | undefined;
+    if (!row) return null;
+    this.db
+      .prepare('UPDATE agent_tokens SET last_used_at = ? WHERE agent_id = ?')
+      .run(Date.now(), row.agent_id);
+    return row.agent_id;
+  }
+
+  /** True if this agent has a credential on record. */
+  hasAgentToken(agentId: string): boolean {
+    const row = this.db
+      .prepare('SELECT 1 AS present FROM agent_tokens WHERE agent_id = ?')
+      .get(agentId) as { present: number } | undefined;
+    return row !== undefined;
+  }
+
+  /** Stores the sha256 of a server-wide secret, such as the join token. */
+  setServerSecretHash(name: string, secretSha256: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO server_secrets (name, secret_sha256, created_at, rotated_at)
+         VALUES (?, ?, ?, NULL)
+         ON CONFLICT(name) DO UPDATE SET secret_sha256 = excluded.secret_sha256,
+                                         rotated_at    = ?`,
+      )
+      .run(name, secretSha256, Date.now(), Date.now());
+  }
+
+  /** The stored hash of a server-wide secret, or null if none is set. */
+  serverSecretHash(name: string): string | null {
+    const row = this.db
+      .prepare('SELECT secret_sha256 FROM server_secrets WHERE name = ?')
+      .get(name) as { secret_sha256: string } | undefined;
+    return row?.secret_sha256 ?? null;
+  }
+
   getAgent(agentId: string): Agent | null {
     const row = this.db.prepare('SELECT * FROM agents WHERE id = ?').get(agentId) as
       | AgentRowRaw
