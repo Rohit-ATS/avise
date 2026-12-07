@@ -1,0 +1,24 @@
+version: 2
+updates:
+  # Keep the two runtime dependencies honest, but batch the dev churn so this
+  # does not become a PR firehose on a repo with one maintainer.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      dev-dependencies:
+        patterns: ['typescript', '@types/*']
+        update-types: [minor, patch]
+    labels: [dependencies, area/build]
+
+  # Actions are the real supply-chain surface here: they run with a repo token.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: [dependencies, area/ci]

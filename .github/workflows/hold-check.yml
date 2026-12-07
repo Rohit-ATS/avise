@@ -1,0 +1,24 @@
+# Gives `/hold` real teeth. A label on its own cannot block a merge, but a
+# required status check can — so the label is projected into a check.
+name: hold-check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  hold-check:
+    name: hold-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Refuse to go green while the PR is held
+        run: |
+          if [ "${{ contains(github.event.pull_request.labels.*.name, 'do-not-merge/hold') }}" = "true" ]; then
+            echo "::error::This PR carries do-not-merge/hold. A maintainer must comment '/hold cancel' before it can merge."
+            exit 1
+          fi
+          echo "No hold label. Clear to merge as far as this check is concerned."
