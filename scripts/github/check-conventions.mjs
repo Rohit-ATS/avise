@@ -82,10 +82,30 @@ if (exemptBranch) {
 
 // ------------------------- 2. commit messages (replaces commit_message_pattern)
 
+// Bot commits are not ours to shape. Dependabot writes Conventional Commits
+// ("build(deps-dev): bump typescript from 5.9.3 to 7.0.2") and that is not
+// configurable, so a policy demanding our own style makes every dependency
+// update permanently unmergeable. The branch check already exempts them; this
+// is the same exemption applied one check later.
+// Check the AUTHOR, not the committer: GitHub signs these on the bot's behalf,
+// so the committer reads "GitHub <noreply@github.com>" while the author is
+// "dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>".
+const isBotCommit = (sha) => {
+  const email = git('log', '-1', '--format=%ae', sha).toLowerCase();
+  const name = git('log', '-1', '--format=%an', sha).toLowerCase();
+  return name.endsWith('[bot]')
+    || email.includes('[bot]@users.noreply.github.com')
+    || email === 'support@dependabot.com';
+};
+
 for (const sha of commits) {
   const subject = git('log', '-1', '--format=%s', sha);
   const short = sha.slice(0, 8);
   if (subject.startsWith('Merge ')) continue;              // linear history forbids these anyway
+  if (exemptBranch && isBotCommit(sha)) {
+    note(`Commit message check skipped for bot commit ${short}: "${subject}"`);
+    continue;
+  }
   if (!SUBJECT_SHAPE.test(subject)) {
     fail('commit-message', `${short} "${subject}" needs a "scope: summary" subject, e.g. "server: extract LedgerBackend seam".`);
   } else if (subject.length > MAX_SUBJECT) {

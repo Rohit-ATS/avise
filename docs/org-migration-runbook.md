@@ -1123,14 +1123,43 @@ repository. Reinstall each on the organization, selecting only `avise`:
 - **Allstar** — https://github.com/apps/allstar (phase F)
 
 ```bash
-gh api "repos/$NEW/installation" --jq '.app_slug' 2>/dev/null || echo "no app installed yet"
+# Note the endpoint. repos/{owner}/{repo}/installation needs a GitHub App JWT,
+# not your user token, and answers 401 "A JSON web token could not be decoded".
+# A "|| echo no app installed yet" fallback then reports nothing installed even
+# when apps ARE installed. Ask the organization instead:
+gh api "orgs/$ORG/installations" \
+  --jq '.installations[] | {app_slug, repository_selection}'
+
+**Read `repository_selection` carefully.** `all` means every repository in the
+organization. `selected` means specific ones—and an app installed on the
+organization but not granted this repository produces no check at all, silently.
+There is no error to notice; the check simply never appears on a pull request.
+
+Verify per repository by looking for the check itself, which is the only
+reliable signal:
+
+```bash
+gh pr list --repo "$NEW" --json number,statusCheckRollup \
+  --jq '.[] | "PR \(.number): " + ([.statusCheckRollup[].name] | join(", "))'
+```
+
+If you installed the DCO app and `DCO` is absent from that list, it is installed
+on the organization without access to this repository. Fix it at
+`https://github.com/organizations/$ORG/settings/installations` → the app
+→ **Repository access**.
+
 ```
 
 ## Step 48 — Verify webhooks
 
 ```bash
 gh api "repos/$NEW/hooks" --jq '.[] | {url: .config.url, active}'
-cd ../avise-migration && jq '.[] | .config.url' before-hooks.json; cd -
+# Only if you took the step 9 inventory. If you skipped it there is nothing to
+# compare against, and that is the answer—do not read a missing directory as
+# "there were no webhooks before".
+[ -f ../avise-migration/before-hooks.json ] \
+  && jq '.[] | .config.url' ../avise-migration/before-hooks.json \
+  || echo "no step 9 inventory: compare by hand, or accept the gap"
 ```
 
 If the before list had entries the after list does not, re-add them.

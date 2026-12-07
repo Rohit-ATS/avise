@@ -231,3 +231,19 @@ Not enabled, and worth a deliberate decision rather than drift. Adding
 must be signed, which breaks web-UI edits and any contributor without signing
 configured. On a small public repository that usually costs more contributions
 than it buys. Revisit if the project starts shipping binaries people install.
+
+## Provenance of contributions
+
+Contributions are accepted under the [Developer Certificate of
+Origin](https://developercertificate.org/), enforced by a `DCO` status check,
+and not under a Contributor License Agreement. Contributors keep their
+copyright and licence their work under Apache-2.0.
+
+The consequence, stated plainly: avise cannot be relicensed without the
+agreement of every contributor. That is deliberate—it is what makes the
+project's licence a commitment rather than a current preference. See
+`docs/decisions.md`, decision 17, for the full reasoning and the only
+circumstances in which it would be revisited.
+
+At the organization level, `web_commit_signoff_required` is on, so commits made
+through GitHub's web editor carry a sign-off automatically.
