@@ -101,13 +101,25 @@ for (const want of expected) {
   if (a !== b) {
     bad('ruleset-rules', `"${want.name}" rules differ from git.\n    git:    ${a}\n    github: ${b}`);
   }
-  const wantBypass = JSON.stringify((want.bypass_actors ?? []).map((x) => `${x.actor_type}#${x.actor_id}:${x.bypass_mode}`).sort());
-  const haveBypass = JSON.stringify((have.bypass_actors ?? []).map((x) => `${x.actor_type}#${x.actor_id}:${x.bypass_mode}`).sort());
-  if (wantBypass !== haveBypass) {
-    bad('ruleset-bypass', `"${want.name}" bypass list differs. git: ${wantBypass}, github: ${haveBypass}. Someone widened or narrowed who can skip the rules.`);
+  // A token without repository administration access does not get this field
+  // at all: the key is ABSENT, not empty. Defaulting it to [] turns "cannot
+  // see" into "nobody can bypass", which reports confident false drift on a
+  // ruleset that is in fact correct. Distinguish the two.
+  let bypassChecked = true;
+  if (!Object.prototype.hasOwnProperty.call(have, 'bypass_actors')) {
+    bypassChecked = false;
+    skip('ruleset-bypass',
+      `"${want.name}": GitHub did not return bypass_actors, which it omits for tokens without repository administration access. The bypass list is unchecked, not confirmed. Set AVISE_GOVERNANCE_TOKEN to a PAT with "administration: read".`);
+  } else {
+    const wantBypass = JSON.stringify((want.bypass_actors ?? []).map((x) => `${x.actor_type}#${x.actor_id}:${x.bypass_mode}`).sort());
+    const haveBypass = JSON.stringify((have.bypass_actors ?? []).map((x) => `${x.actor_type}#${x.actor_id}:${x.bypass_mode}`).sort());
+    if (wantBypass !== haveBypass) {
+      bad('ruleset-bypass', `"${want.name}" bypass list differs. git: ${wantBypass}, github: ${haveBypass}. Someone widened or narrowed who can skip the rules.`);
+    }
   }
   if (!problems.some((p) => p.message.includes(`"${want.name}"`))) {
-    good('ruleset', `"${want.name}" matches git (${have.enforcement})`);
+    good('ruleset', `"${want.name}" matches git (${have.enforcement})`
+      + (bypassChecked ? '' : ', bypass list unchecked'));
   }
 }
 

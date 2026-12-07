@@ -1203,13 +1203,41 @@ of these **must** fail.
 
 ```bash
 git switch main && git pull
-echo "# t" >> README.md && git commit -am "test: direct push" && git push origin main
+# Stop if anything is uncommitted. "git commit -am" below would sweep unrelated
+# work into the test commit, and "git reset --hard" would then destroy it.
+git status --porcelain          # must print nothing; stash first if it does
+
+# An empty commit touches no files, so a mistake here costs nothing.
+git commit --allow-empty -m "test: direct push"
+git push origin main            # must be REFUSED: GH013, rule violations
 git reset --hard origin/main
 git push --force origin main
 git push origin --delete main
 ```
 
-If any succeeded, the rulesets did not apply. Go back to step 50.
+**What a pass looks like.** All three refused, the first with:
+
+```
+remote: error: GH013: Repository rule violations found for refs/heads/main.
+remote:   - 3 of 3 required status checks are expected.
+remote:   - Changes must be made through a pull request.
+! [remote rejected] main -> main (push declined due to repository rule violations)
+```
+
+Two independent reasons, either sufficient on its own. Note that **you** are
+refused, as the owner: `main: integrity` has `bypass_actors: []`, so those rules
+apply to nobody at all. The review rule is the one carrying an admin bypass, and
+step 62 removes it once a second maintainer exists.
+
+Branch deletion is refused twice over—by the `deletion` rule, and by GitHub
+declining to delete a default branch regardless.
+
+If any succeeded, the rulesets did not apply. Go back to step 50, and check
+`enforcement` is `active` rather than `evaluate`:
+
+```bash
+gh api "repos/$NEW/rulesets" --jq '.[] | {name, enforcement}'
+```
 
 ---
 
@@ -1977,7 +2005,13 @@ Four minutes, and the only way to know protection actually holds.
 ```bash
 # Must all fail:
 git switch main && git pull
-echo "# t" >> README.md && git commit -am "test: direct push" && git push origin main
+# Stop if anything is uncommitted. "git commit -am" below would sweep unrelated
+# work into the test commit, and "git reset --hard" would then destroy it.
+git status --porcelain          # must print nothing; stash first if it does
+
+# An empty commit touches no files, so a mistake here costs nothing.
+git commit --allow-empty -m "test: direct push"
+git push origin main            # must be REFUSED: GH013, rule violations
 git reset --hard origin/main
 git push --force origin main
 git push origin --delete main
