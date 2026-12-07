@@ -216,6 +216,19 @@ blocked" are different facts.** The only authority is
 `.github/rulesets/main-integrity.json`, and `check-governance.mjs` compares it
 against GitHub.
 
+## Telling people they can take the work
+
+`/assign` is self-service and needs no permission, which is worthless if nobody
+knows. `issue-welcome` posts a short note on every newly opened issue saying so,
+with the three-claim limit and the `Fixes #n` requirement, because people arrive
+at an issue from a search result and not from `CONTRIBUTING.md`.
+
+It stays quiet in two cases: when the issue body already explains `/assign`
+{EM} which the ones filed by `alerts-to-issues.mjs` and `file-proposals.mjs` do
+{EM} and when the issue was assigned at the moment it was opened, where an
+invitation to claim it would be wrong rather than merely repetitive. A bot that
+repeats itself gets tuned out, and its useful messages go with it.
+
 ## Why a change exists
 
 `CODEOWNERS` decides who approves a change. The `issue-link` check decides
