@@ -265,6 +265,37 @@ test('enrolment needs the join token, and a credential is issued once', async ()
   }
 });
 
+test('the clock takes either credential, and still refuses an unknown one', async () => {
+  const h = await startRelay();
+  try {
+    const agent = await enrol(h, 'agent_a');
+
+    // `now` is the one method marked `any`: the relay's clock is not secret,
+    // and `avise doctor` has to measure skew holding nothing but the join
+    // token. Both real credentials work.
+    for (const token of [agent.token, h.joinToken]) {
+      const { status, body } = await rpc(h.base, 'now', token, []);
+      assert.equal(status, 200);
+      assert.equal(typeof body.result, 'number');
+    }
+
+    // A token that is neither is refused, and told so in those terms — not
+    // sent looking for the join token, which it would not help it to find.
+    const bogus = await rpc(h.base, 'now', 'c'.repeat(64), []);
+    assert.equal(bogus.status, 403);
+    assert.match(bogus.body.error ?? '', /unknown token/);
+    assert.match(bogus.body.hint ?? '', /either the server join token or an agent/);
+    assert.match(bogus.body.hint ?? '', /rotates/);
+
+    // `any` applies to the clock alone. An agent action still needs an agent.
+    const mission = await rpc(h.base, 'getMission', h.joinToken, []);
+    assert.equal(mission.status, 403);
+    assert.match(mission.body.error ?? '', /unknown token/);
+  } finally {
+    await h.close();
+  }
+});
+
 test('a relay RPC call with no credential is 401, and GET is refused', async () => {
   const h = await startRelay();
   try {

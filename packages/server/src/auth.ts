@@ -239,6 +239,30 @@ export async function checkAuth(req: AuthRequest, store: AuthStore): Promise<Aut
       return { ok: true, agentId: null, viaJoinToken: true };
     }
     const owner = await store.agentIdForTokenHash(presentedHash);
+    // `any`: either credential, provided it is a real one. Only the clock is
+    // served this way, so that `avise doctor` can measure skew holding nothing
+    // but the join token. It names no agent, so there is nothing to bind.
+    //
+    // The refusal is written for this case rather than borrowed from the
+    // enrolment path: a token that is simply unknown must not be told it
+    // "requires the join token", which sends the reader looking for the wrong
+    // credential. `avise doctor` reports this message verbatim.
+    if (spec.exposure === 'any') {
+      if (owner !== null) return { ok: true, agentId: owner, viaJoinToken: false };
+      const joinHash = await store.serverSecretHash(JOIN_SECRET_NAME);
+      if (joinHash !== null && hashesEqual(presentedHash, joinHash)) {
+        return { ok: true, agentId: null, viaJoinToken: true };
+      }
+      return {
+        ok: false,
+        status: 403,
+        error: 'credential rejected: unknown token',
+        hint:
+          `${relayMethod} accepts either the server join token or an agent's own token, ` +
+          'and this is neither. A relay restarted without --join-token rotates the join ' +
+          'token, which invalidates the previous one.',
+      };
+    }
     if (owner === null) {
       return {
         ok: false,
