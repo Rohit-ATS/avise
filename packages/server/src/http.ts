@@ -1,6 +1,7 @@
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { checkAuth, hashToken, JOIN_SECRET_NAME, newToken } from './auth.js';
+import { handleRelayRpc, relayArgs, relayMethodOf } from './relay.js';
 import { createServer, SERVER_VERSION, type AviseContext } from './server.js';
 
 /**
@@ -12,6 +13,12 @@ import { createServer, SERVER_VERSION, type AviseContext } from './server.js';
  *
  * Every request passes through `checkAuth` before it can reach a tool. There is
  * no second path: `handleRequest` below is the whole surface.
+ *
+ * Two surfaces are served here. `POST /mcp` is the MCP transport an agent's
+ * client speaks. `POST /backend/<method>` is the relay RPC surface that a
+ * `RemoteBackend` on another machine drives — the `LedgerBackend` seam over
+ * HTTP, not a tool surface, and never advertised in `tools/list`. Both go
+ * through the same `checkAuth` call below.
  */
 
 /** Reads and parses a JSON body. Returns undefined for an empty or invalid one. */
@@ -34,9 +41,9 @@ export async function readBody(req: IncomingMessage): Promise<unknown> {
  * way only the sha256 is persisted, so restarting without `--join-token`
  * invalidates the previous one by replacing its hash — rotation by restart.
  */
-export function establishJoinToken(ctx: AviseContext, fixed?: string): string {
+export async function establishJoinToken(ctx: AviseContext, fixed?: string): Promise<string> {
   const token = fixed !== undefined && fixed.trim() !== '' ? fixed.trim() : newToken();
-  ctx.backend.setServerSecretHash(JOIN_SECRET_NAME, hashToken(token));
+  await ctx.backend.setServerSecretHash(JOIN_SECRET_NAME, hashToken(token));
   return token;
 }
 
@@ -63,7 +70,7 @@ export function createRequestHandler(
       // has returned ok.
       const body = method === 'GET' ? undefined : await readBody(req);
 
-      const auth = checkAuth(
+      const auth = await checkAuth(
         {
           method,
           path: url.pathname,
@@ -90,8 +97,37 @@ export function createRequestHandler(
         return;
       }
 
+      // The relay RPC surface. `checkAuth` has already decided that the
+      // presented credential may invoke this method at all; `handleRelayRpc`
+      // then checks that the call does not name an agent other than the
+      // caller, and dispatches.
+      const relayMethod = relayMethodOf(url.pathname);
+      if (relayMethod !== null) {
+        if (method.toUpperCase() !== 'POST') {
+          sendJson(res, 405, {
+            error: 'the relay RPC surface is POST only',
+            hint: `POST ${url.pathname} with a JSON body of {"args": [...]}.`,
+          });
+          return;
+        }
+        const args = relayArgs(body);
+        if (args === null) {
+          sendJson(res, 400, {
+            error: 'the request body must be {"args": [...]}',
+            hint: 'Arguments are positional and mirror the LedgerBackend method.',
+          });
+          return;
+        }
+        const outcome = await handleRelayRpc(ctx.backend, relayMethod, args, auth.agentId);
+        sendJson(res, outcome.status, outcome.payload);
+        return;
+      }
+
       if (url.pathname !== '/mcp') {
-        sendJson(res, 404, { error: 'not found; the MCP endpoint is POST /mcp' });
+        sendJson(res, 404, {
+          error: 'not found; the MCP endpoint is POST /mcp',
+          hint: 'A relay client calls POST /backend/<method>.',
+        });
         return;
       }
 

@@ -346,10 +346,156 @@ absent from the default branch never reports, and a check that never reports
 blocks every pull request permanently, including the one that would fix it. Two
 pull requests, in order, is the only way to add a required check.
 
+## 22. The backend seam is asynchronous, and there is one clock
+
+**Decision.** Every method on `LedgerBackend` returns a promise, and the
+interface carries `now(): Promise<number>` — the authoritative clock, which
+the tools read once per call and use for every verdict, duration and
+lease-expiry check in it. `Date.now()` no longer appears in `tools.ts`.
+
+**Why asynchronous.** The seam was extracted in order to admit a second
+implementation, and as written it admitted exactly one. A backend that reaches
+a relay over the network returns a promise or it returns nothing. The
+alternatives were each worse:
+
+- *Block on the request* — `Atomics.wait` against a worker, or a child process
+  per call. Serialises every agent behind every round trip, and puts a process
+  boundary in the hot path of a referee whose entire claim is that it is free
+  and fast.
+- *Return `T | Promise<T>`* — compiles for a caller who forgets to `await`. It
+  then works against SQLite and breaks against the relay, which is exactly the
+  class of mistake a compiler should catch rather than a reviewer.
+- *A second, parallel async interface* — two interfaces means two paths through
+  `AviseTools`, and the verdict logic is the one thing that must not fork.
+
+The cost is paid in full and stated here: a raw `Ledger` no longer satisfies
+`LedgerBackend` structurally, so callers wrap it in `LocalBackend`. That is
+what `LocalBackend` is for, and the structural coincidence was never load
+bearing.
+
+**Why one clock, and why it is the backend's.** The lease rows are stamped by
+whoever holds the ledger. A client that timed them by its own clock would
+disagree with that record, and two clients with skewed clocks would disagree
+with each other — about who may write, which is the one question avise exists
+to answer. The failure is not hypothetical and not subtle: with a client an
+hour fast and a thirty-minute lease, a held scope reads as long expired, the
+block softens to a `lease-expired` warning, and the agent overwrites work that
+is still in progress. So `RemoteBackend` never sends a timestamp,
+`activeScopes`/`scopeHolders` drop the `now` they are handed, and the relay
+stamps its own. There is one clock and it belongs to whoever holds the ledger.
+
+This also makes the local path *more* deterministic, not less: one tool call
+now reads one instant rather than calling `Date.now()` at four sites.
+
+**Tested, not asserted.** `tools.test.ts` runs the whole tools suite against
+both backends from one shared suite and compares the rendered text byte for
+byte, and a skew test moves the client's `Date.now` an hour ahead of the relay
+and asserts the verdict does not move. A companion test moves the
+*authoritative* clock instead and asserts that the verdict *does* — without it,
+a verdict that ignored time entirely would pass the first test.
+
+## 23. The relay serves the seam, not the tools, and never the credential store
+
+**Decision.** `avise-server --http` serves a second surface,
+`POST /backend/<method>`, which is the `LedgerBackend` seam over HTTP. It is
+not a tool surface: it is not advertised in `tools/list`, it adds nothing to
+the documented eight tools, and no agent is expected to call it. One catalogue,
+`backend/wire.ts`, decides for every method which credential it takes and
+whether it is on the wire at all; `remote.ts` and the relay both read it, so
+the two ends cannot drift into disagreeing about what is exposed.
+
+**Why not proxy MCP tool calls instead.** It would be less code. It would also
+mean the relay client could not be held to the same verdicts by the same tests,
+because `AviseTools` would no longer be running over it — and holding the two
+backends to byte-identical verdicts is the only thing that makes a second
+backend trustworthy. See decision 22.
+
+**The part that is a security decision.** Five methods on the seam handle
+credentials, and forwarding them verbatim would defeat `checkAuth` without
+touching it:
+
+```
+setAgentTokenHash(someoneElse, sha256(myToken))
+```
+
+from any enrolled agent makes a valid credential resolve to another agent —
+precisely the property `auth.ts` exists to guarantee against. So:
+
+1. **The credential store is never exposed.** All five are marked `never` in
+   the catalogue, refused by `checkAuth` before a handler sees them, and
+   refused again by `RemoteBackend` rather than being turned into a wire call.
+   `checkAuth` and `establishJoinToken` call them in the process that holds the
+   ledger, which is the only place they make sense.
+2. **Token issuance moved behind the seam.** The tools now call one method,
+   `issueAgentToken(agentId)`, which returns a plaintext. `LocalBackend`
+   generates and hashes in process; the relay generates and hashes on the relay
+   and returns the plaintext once, as the HTTP `register_agent` response
+   already did. No token hash is a wire argument in either direction, and the
+   relay refuses to issue a second credential for an agent that already has
+   one — so the join token cannot be used to rebind an established identity.
+   Re-registering produces a new agent row with a new id, which is already how
+   the ledger behaves.
+3. **Identity in arguments is checked, not assumed.** The MCP surface gets this
+   from `checkAuth`, which compares the `agent_id` in the tool arguments
+   against the token's owner. On the seam, identity is a positional argument,
+   an object field, or implied by an intent's owner, so each method declares
+   where it appears and `enforceActsAs` in `relay.ts` checks every one before
+   dispatch. Without it, an enrolled agent could call
+   `createIntent({ agentId: someoneElse })` and put words in another agent's
+   mouth — words every other agent then reads in a conflict message as that
+   agent's plan.
+
+**Why the check is split across two files.** `checkAuth` stays the single
+credential gate, and it stays free of ledger reads. The identity check needs
+the call's arguments and, for the intent-scoped verbs, a lookup, so it lives
+next to the dispatcher. Both are required; either alone is a hole, and each is
+auditable in one place.
+
+**A rule that cannot be evaluated is a refusal.** An argument of the wrong
+shape or a missing intent is refused rather than passed. "I could not tell"
+must not resolve to "yes" on a surface whose job is deciding who may write.
+
+## 24. The relay fails closed; the pre-commit hook fails open
+
+**Decision.** When the relay cannot be reached, every tool returns an error
+naming the relay URL and stating that coordination is unavailable. It never
+returns `clear`, never an empty conflict list, and never a structured payload
+with a `verdict` field in it. The pre-commit hook in `packages/hooks` keeps
+failing *open*: a broken referee does not block a commit.
+
+**Why this is written down.** Because the two gates point in opposite
+directions, and a future reader who notices that will correctly suspect one of
+them is a bug. Neither is.
+
+The difference is *when* each gate runs.
+
+The hook runs **after** the work exists. The cost of a false block is a
+developer locked out of their own repository by a tool that was supposed to
+help; the cost of a false pass is a commit that review, CI and the ledger can
+all still catch. Fail open.
+
+The tool runs **before** the work exists. The cost of a false block is one
+agent waiting a few seconds; the cost of a false pass is an agent silently
+overwriting another agent's in-progress work, in a way nobody will ever
+attribute to avise. Fail closed.
+
+**Why it needs a branch of its own rather than the generic error path.** The
+generic handler says "this is an avise bug, run `avise doctor`". For an
+unreachable relay that is wrong on every count: it is not a bug, `avise doctor`
+will not help, and the message names neither the relay nor anything the agent
+could do about it.
+
+**The failure this is guarding against is the easy one to write.** "No
+conflicts were found" is literally true when the referee was never asked, and
+`clear` is the natural-looking return. But `clear` means something specific in
+this product — *the referee checked, and nobody holds this* — and an agent that
+reads it writes. Hence a test that asserts the word does not appear in the
+response, at the tool layer and again end to end in
+`test/integration/relay.test.ts`.
+
 ## Deliberately not built in v0.1
 
-Dashboard or any UI. Cross-machine team mode (the HTTP transport is the
-foundation, not the feature). tree-sitter containment — `nullResolver` is
+Dashboard or any UI. tree-sitter containment — `nullResolver` is
 correct for now and the signature it satisfies is already injectable.
 CooperBench integration. Agent-to-agent negotiation. Any LLM call anywhere.
 More than seven scope kinds or six operations. More than the eight MCP tools.

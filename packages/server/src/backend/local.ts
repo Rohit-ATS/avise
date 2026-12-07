@@ -7,6 +7,7 @@ import type {
   Scope,
 } from '@avise/core';
 import { openLedger, type Agent, type GrantResult, type Intent, type Ledger } from '@avise/ledger';
+import { hashToken, newToken } from '../auth.js';
 import type { LedgerBackend } from './types.js';
 
 /**
@@ -19,7 +20,10 @@ import type { LedgerBackend } from './types.js';
  *
  * Every method delegates without adding behaviour. A backend that interprets
  * calls differently from the ledger would be a behaviour change dressed up as
- * an abstraction.
+ * an abstraction. The methods are `async` only because the seam is (a remote
+ * implementation cannot be synchronous); the ledger calls inside them are the
+ * same synchronous SQLite calls as before, so a promise here resolves in a
+ * microtask and never waits on anything.
  */
 export class LocalBackend implements LedgerBackend {
   /** The underlying ledger. Exposed for `avise doctor` and tests, not for tools. */
@@ -34,139 +38,160 @@ export class LocalBackend implements LedgerBackend {
     return new LocalBackend(openLedger(dbPath));
   }
 
+  // --- clock
+
+  /** This process's clock, which is also the one that stamps the lease rows. */
+  async now(): Promise<number> {
+    return Date.now();
+  }
+
   // --- agents
 
-  registerAgent(input: { name: string; model?: string; worktreePath?: string }): Agent {
+  async registerAgent(input: {
+    name: string;
+    model?: string;
+    worktreePath?: string;
+  }): Promise<Agent> {
     return this.ledger.registerAgent(input);
   }
 
-  touchAgent(agentId: string): void {
+  async touchAgent(agentId: string): Promise<void> {
     this.ledger.touchAgent(agentId);
   }
 
-  getAgent(agentId: string): Agent | null {
+  async getAgent(agentId: string): Promise<Agent | null> {
     return this.ledger.getAgent(agentId);
+  }
+
+  /**
+   * Generates the token here and stores only its hash, so the plaintext never
+   * leaves this process except in the `register_agent` response.
+   */
+  async issueAgentToken(agentId: string): Promise<string> {
+    const token = newToken();
+    this.ledger.setAgentTokenHash(agentId, hashToken(token));
+    return token;
   }
 
   // --- credentials
 
-  setAgentTokenHash(agentId: string, tokenSha256: string): void {
+  async setAgentTokenHash(agentId: string, tokenSha256: string): Promise<void> {
     this.ledger.setAgentTokenHash(agentId, tokenSha256);
   }
 
-  agentIdForTokenHash(tokenSha256: string): string | null {
+  async agentIdForTokenHash(tokenSha256: string): Promise<string | null> {
     return this.ledger.agentIdForTokenHash(tokenSha256);
   }
 
-  hasAgentToken(agentId: string): boolean {
+  async hasAgentToken(agentId: string): Promise<boolean> {
     return this.ledger.hasAgentToken(agentId);
   }
 
-  setServerSecretHash(name: string, secretSha256: string): void {
+  async setServerSecretHash(name: string, secretSha256: string): Promise<void> {
     this.ledger.setServerSecretHash(name, secretSha256);
   }
 
-  serverSecretHash(name: string): string | null {
+  async serverSecretHash(name: string): Promise<string | null> {
     return this.ledger.serverSecretHash(name);
   }
 
   // --- intents
 
-  createIntent(input: {
+  async createIntent(input: {
     agentId: string;
     task?: string;
     summary: string;
     scopes: readonly Scope[];
     status?: IntentStatus;
-  }): Intent {
+  }): Promise<Intent> {
     return this.ledger.createIntent(input);
   }
 
-  setIntentStatus(intentId: string, status: IntentStatus): void {
+  async setIntentStatus(intentId: string, status: IntentStatus): Promise<void> {
     this.ledger.setIntentStatus(intentId, status);
   }
 
-  getIntent(intentId: string): Intent | null {
+  async getIntent(intentId: string): Promise<Intent | null> {
     return this.ledger.getIntent(intentId);
   }
 
-  pendingIntentsFor(normKey: string): Intent[] {
+  async pendingIntentsFor(normKey: string): Promise<Intent[]> {
     return this.ledger.pendingIntentsFor(normKey);
   }
 
   // --- claims
 
-  grantClaims(input: {
+  async grantClaims(input: {
     agentId: string;
     intentId: string;
     scopes: readonly Scope[];
     leaseSeconds?: number;
-  }): GrantResult {
+  }): Promise<GrantResult> {
     return this.ledger.grantClaims(input);
   }
 
-  releaseClaims(intentId: string): string[] {
+  async releaseClaims(intentId: string): Promise<string[]> {
     return this.ledger.releaseClaims(intentId);
   }
 
   // --- reads that bear on a verdict
 
-  activeScopes(opts?: { excludeAgentId?: string; now?: number }): HeldScope[] {
+  async activeScopes(opts?: { excludeAgentId?: string; now?: number }): Promise<HeldScope[]> {
     return this.ledger.activeScopes(opts);
   }
 
-  scopeHolders(normKey: string, now?: number): HeldScope[] {
+  async scopeHolders(normKey: string, now?: number): Promise<HeldScope[]> {
     return this.ledger.scopeHolders(normKey, now);
   }
 
   // --- conflicts
 
-  recordConflict(
+  async recordConflict(
     conflict: Conflict,
     incomingAgentId: string,
     incomingIntentId: string | null,
-  ): string {
+  ): Promise<string> {
     return this.ledger.recordConflict(conflict, incomingAgentId, incomingIntentId);
   }
 
   // --- decisions
 
-  decisionsFor(normKeys: readonly string[]): Decision[] {
+  async decisionsFor(normKeys: readonly string[]): Promise<Decision[]> {
     return this.ledger.decisionsFor(normKeys);
   }
 
-  addDecision(input: {
+  async addDecision(input: {
     title: string;
     body: string;
     scopeKeys?: readonly string[];
     authorAgent?: string;
     supersedes?: string;
-  }): Decision {
+  }): Promise<Decision> {
     return this.ledger.addDecision(input);
   }
 
   // --- mission
 
-  setMission(input: {
+  async setMission(input: {
     goal: string;
     constraints?: readonly string[];
     nonGoals?: readonly string[];
     author?: string;
-  }): Decision {
+  }): Promise<Decision> {
     return this.ledger.setMission(input);
   }
 
-  getMission(): Mission | null {
+  async getMission(): Promise<Mission | null> {
     return this.ledger.getMission();
   }
 
   // --- audit
 
-  appendEvent(actor: string, type: string, payload: unknown): number {
+  async appendEvent(actor: string, type: string, payload: unknown): Promise<number> {
     return this.ledger.appendEvent(actor, type, payload);
   }
 
-  close(): void {
+  async close(): Promise<void> {
     this.ledger.close();
   }
 }

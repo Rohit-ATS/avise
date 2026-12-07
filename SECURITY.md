@@ -68,6 +68,43 @@ having one.
 A restart without `--join-token` replaces the stored hash, which rotates the
 join token and invalidates the old one.
 
+### The relay RPC surface
+
+An `--http` server serves a second surface, `POST /backend/<method>`, which is
+the `LedgerBackend` seam over HTTP. It is what `avise mcp --relay` drives. It
+is **not** a tool surface: it is not advertised in `tools/list`, it adds
+nothing to the documented eight tools, and no agent is expected to call it
+directly.
+
+It is in scope for this policy, and three rules hold it:
+
+| | |
+| --- | --- |
+| **The credential store is never exposed** | `setAgentTokenHash`, `agentIdForTokenHash`, `hasAgentToken`, `setServerSecretHash` and `serverSecretHash` are marked `never` in `packages/server/src/backend/wire.ts`, refused by `checkAuth` before any handler sees them, and refused again by the client rather than becoming a wire call. They are the relay's own auth store; forwarding `setAgentTokenHash` would let any enrolled agent point a valid credential at another agent. |
+| **No token hash is ever a wire argument** | Issuance crosses the seam as `issueAgentToken`, which the relay answers by generating and hashing on the relay and returning the plaintext once — as the HTTP `register_agent` response already did. The relay refuses to issue a second credential for an agent that already has one, so the join token cannot rebind an established identity. |
+| **Identity in arguments is checked** | Each method declares where it names an agent — a positional argument, an object field, or the owner of an intent — and `enforceActsAs` in `packages/server/src/relay.ts` checks every one against the caller before dispatch. Without it, an enrolled agent could call `createIntent({ agentId: someoneElse })` and write a plan that every other agent reads as that agent's own. A rule that cannot be evaluated is a refusal, not a pass. |
+
+`checkAuth` remains the single credential gate and stays free of ledger reads;
+the identity check needs the call's arguments and sometimes a lookup, so it
+sits next to the dispatcher. Both are required, and each is auditable in one
+place.
+
+### An unreachable relay refuses; it never reports "clear"
+
+If the relay cannot be reached, every tool returns an error naming the relay
+URL and saying coordination is unavailable. It does not return `clear`, an
+empty conflict list, or any payload carrying a `verdict`.
+
+This is a security property, not a usability one. `clear` means *the referee
+checked and nobody holds this*, and an agent that reads it writes. A referee
+that was never consulted saying `clear` is worse than having no referee,
+because the agent has been told it is safe.
+
+The pre-commit hook in `packages/hooks` deliberately goes the other way and
+fails **open**. The two gates run at different points in time: a commit must
+not be blocked by a broken referee, and a write must not be approved by one.
+See [decision 24](docs/decisions.md).
+
 ### What a relay can see, and what it cannot
 
 This matters before pointing a team's agents at a shared server, so it is

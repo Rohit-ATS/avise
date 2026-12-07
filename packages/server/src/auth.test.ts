@@ -4,6 +4,7 @@ import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { checkAuth, hashToken, JOIN_SECRET_NAME, newToken, parseBearer } from './auth.js';
+import { LocalBackend } from './backend/local.js';
 import { createRequestHandler, establishJoinToken } from './http.js';
 import { DEFAULT_POLICY, type Policy } from './policy.js';
 import type { AviseContext } from './server.js';
@@ -31,9 +32,10 @@ interface Harness {
 
 async function harness(): Promise<Harness> {
   const ledger = openLedger(':memory:');
+  const backend = new LocalBackend(ledger);
   const ctx: AviseContext = {
-    backend: ledger,
-    tools: new AviseTools(ledger, policy()),
+    backend,
+    tools: new AviseTools(backend, policy()),
     policy: policy(),
     paths: {
       repoRoot: '/tmp/avise-test',
@@ -52,7 +54,7 @@ async function harness(): Promise<Harness> {
     return true;
   }) as typeof process.stderr.write;
 
-  const joinToken = establishJoinToken(ctx);
+  const joinToken = await establishJoinToken(ctx);
   const server: Server = createHttpServer(createRequestHandler(ctx));
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', () => done()));
   const port = (server.address() as AddressInfo).port;
@@ -391,24 +393,25 @@ test('a token never appears in a ledger row, a log line or an event payload', as
 // ---------------------------------------------------------------------------
 
 const store = (over: Partial<Record<'agent' | 'join', string>> = {}): {
-  agentIdForTokenHash: (h: string) => string | null;
-  serverSecretHash: (n: string) => string | null;
+  agentIdForTokenHash: (h: string) => Promise<string | null>;
+  serverSecretHash: (n: string) => Promise<string | null>;
 } => ({
-  agentIdForTokenHash: (h) => (over.agent !== undefined && h === over.agent ? 'agent-1' : null),
-  serverSecretHash: (n) => (n === JOIN_SECRET_NAME ? (over.join ?? null) : null),
+  agentIdForTokenHash: async (h) =>
+    over.agent !== undefined && h === over.agent ? 'agent-1' : null,
+  serverSecretHash: async (n) => (n === JOIN_SECRET_NAME ? (over.join ?? null) : null),
 });
 
-test('checkAuth allows GET on health only, and authenticates every other method', () => {
+test('checkAuth allows GET on health only, and authenticates every other method', async () => {
   const s = store();
-  assert.equal(checkAuth({ method: 'GET', path: '/healthz' }, s).ok, true);
-  assert.equal(checkAuth({ method: 'GET', path: '/health' }, s).ok, true);
+  assert.equal((await checkAuth({ method: 'GET', path: '/healthz' }, s)).ok, true);
+  assert.equal((await checkAuth({ method: 'GET', path: '/health' }, s)).ok, true);
   // A POST to the health path is not a probe; it does not get the exemption.
-  const post = checkAuth({ method: 'POST', path: '/health' }, s);
+  const post = await checkAuth({ method: 'POST', path: '/health' }, s);
   assert.equal(post.ok, false);
 });
 
-test('checkAuth refuses enrolment when no join token is configured', () => {
-  const outcome = checkAuth(
+test('checkAuth refuses enrolment when no join token is configured', async () => {
+  const outcome = await checkAuth(
     {
       method: 'POST',
       path: '/mcp',
@@ -424,10 +427,10 @@ test('checkAuth refuses enrolment when no join token is configured', () => {
   }
 });
 
-test('a tool that takes no agent_id still needs a valid credential', () => {
+test('a tool that takes no agent_id still needs a valid credential', async () => {
   const token = newToken();
   const s = store({ agent: hashToken(token) });
-  const ok = checkAuth(
+  const ok = await checkAuth(
     {
       method: 'POST',
       path: '/mcp',
@@ -438,7 +441,7 @@ test('a tool that takes no agent_id still needs a valid credential', () => {
   );
   assert.deepEqual(ok, { ok: true, agentId: 'agent-1', viaJoinToken: false });
 
-  const bad = checkAuth(
+  const bad = await checkAuth(
     {
       method: 'POST',
       path: '/mcp',
@@ -450,11 +453,11 @@ test('a tool that takes no agent_id still needs a valid credential', () => {
   assert.equal(bad.ok, false);
 });
 
-test('a body checkAuth cannot parse never satisfies the binding check', () => {
+test('a body checkAuth cannot parse never satisfies the binding check', async () => {
   const token = newToken();
   const s = store({ agent: hashToken(token) });
   for (const body of [undefined, null, 'nonsense', 42, [], { params: null }, { params: {} }]) {
-    const outcome = checkAuth(
+    const outcome = await checkAuth(
       { method: 'POST', path: '/mcp', authorization: `Bearer ${token}`, body },
       s,
     );
@@ -491,12 +494,13 @@ test('a token is 256 bits of randomness, and hashing it is stable', () => {
   }
 });
 
-test('establishJoinToken honours a fixed value and stores only its hash', () => {
+test('establishJoinToken honours a fixed value and stores only its hash', async () => {
   const ledger = openLedger(':memory:');
+  const backend = new LocalBackend(ledger);
   try {
     const ctx = {
-      backend: ledger,
-      tools: new AviseTools(ledger, policy()),
+      backend,
+      tools: new AviseTools(backend, policy()),
       policy: policy(),
       paths: {
         repoRoot: '/tmp/x',
@@ -506,11 +510,11 @@ test('establishJoinToken honours a fixed value and stores only its hash', () => 
       },
     };
     const fixed = newToken();
-    assert.equal(establishJoinToken(ctx, fixed), fixed);
+    assert.equal(await establishJoinToken(ctx, fixed), fixed);
     assert.equal(ledger.serverSecretHash(JOIN_SECRET_NAME), hashToken(fixed));
 
     // A restart without --join-token rotates: the old hash is replaced.
-    const generated = establishJoinToken(ctx);
+    const generated = await establishJoinToken(ctx);
     assert.notEqual(generated, fixed);
     assert.equal(ledger.serverSecretHash(JOIN_SECRET_NAME), hashToken(generated));
   } finally {
