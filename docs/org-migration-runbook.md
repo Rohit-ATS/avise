@@ -635,8 +635,8 @@ This is the part people get wrong, so it is worth reading before you act.
 - **Actions secrets.** Re-add them. This is why step 9 told you to keep the key.
 - **Rulesets and branch protection.** Re-apply from git — trivial, you have the
   script.
-- **GitHub App installations.** Apps are installed per account. DCO, Allstar and
-  anything else must be reinstalled on the organization.
+- **GitHub App installations.** Apps are installed per account. DCO and anything
+  else must be reinstalled on the organization.
 - **Actions settings.** They now inherit organization policy, which you set in
   phase B.
 - **Environments and their protection rules.** Recreate.
@@ -1120,7 +1120,9 @@ App installations belong to an account, so they did not come with the
 repository. Reinstall each on the organization, selecting only `avise`:
 
 - **DCO** — https://github.com/apps/dco
-- **Allstar** — https://github.com/apps/allstar (phase F)
+
+That is the whole list. Allstar used to be here; the hosted app was retired in
+August 2026 and its install page 404s. See step 66.
 
 ```bash
 # Note the endpoint. repos/{owner}/{repo}/installation needs a GitHub App JWT,
@@ -1254,11 +1256,41 @@ equivalent, but team permissions get you most of the way:
 - **approvers** get `maintain` — can approve, merge, manage issues; cannot
   change repository settings or delete the repo.
 - **reviewers** get `triage` — can label, assign, close issues, and leave
-  reviews; **cannot push**.
+  review comments; **cannot push**.
 
-That second one is the interesting choice. Review authority and write authority
-are different things, and conflating them is why so many projects hand out write
-access they later regret.
+### The limit of `triage`, which GitHub does not make obvious
+
+A `triage` member can *write* a review and click Approve, and it will appear in
+the pull request. **It does not count toward `required_approving_review_count`,
+and it does not satisfy `require_code_owner_review`.** GitHub's own role table
+is explicit:
+
+| Capability | Read | Triage | Write | Maintain | Admin |
+| --- | --- | --- | --- | --- | --- |
+| Approve or request changes with required reviews | no | **no** | yes | yes | yes |
+| Merge a pull request | no | **no** | yes | yes | yes |
+| Act as a designated code owner | no | **no** | yes | yes | yes |
+
+So `triage` is a genuine triage role — labels, assignment, closing, comments —
+and not a reviewing role in the sense the ruleset means. Decide which you
+actually want:
+
+| What you want the person to do | Give them |
+| --- | --- |
+| Label, assign, close, comment on reviews | `triage` |
+| Approve so that the merge is unblocked | `write` minimum |
+| Approve, merge, and own an area | `maintain` |
+| Appear in `CODEOWNERS` and satisfy that rule | `write` minimum |
+
+**A team named in `CODEOWNERS` with only `triage` is worse than useless:** the
+file passes validation, GitHub requests the review, the person approves, and the
+merge stays blocked with no explanation of why. Put a team in `CODEOWNERS` only
+if it has `write` or above.
+
+Review authority and write authority *are* different things, and conflating them
+is why projects hand out access they regret — but GitHub does not let you
+separate them for the purpose of satisfying a required review. Accept that, or
+do the separation socially: give `write` and write down who reviews what.
 
 ## Step 54 — Create the teams
 
@@ -1363,6 +1395,65 @@ node scripts/github/check-governance.mjs
 
 This is the step everything else exists to make possible.
 
+### Running with one person, indefinitely
+
+**You can, and the system is built for it.** Nothing here breaks with a single
+maintainer; step 62 is the only step that requires a second, and it is optional
+until you have one.
+
+What holds you today, with the admin bypass in place:
+
+| Rule | Applies to you? |
+| --- | --- |
+| Every change goes through a pull request | **yes** |
+| `ci-gate`, `hold-check`, CodeQL must pass | **yes** |
+| Linear history; no force-push; no branch deletion | **yes** |
+| Signed-off commits (DCO) | **yes** |
+| `conventions`: commit shape, file types, dependency allowlist | **yes** |
+| An *approving review* from someone else | **no** — this is the bypass |
+
+Only the review requirement is bypassed, and only in `pull_request` mode, which
+means you still cannot push to `main` directly — you open a pull request, CI
+must go green, and then you may merge it yourself without an approval.
+`main: integrity` carries `bypass_actors: []`, so its rules bind you as
+completely as anyone.
+
+**Why the bypass has to exist.** GitHub never lets anyone approve their own pull
+request — not the owner, not an admin, under no setting. With one collaborator,
+"require one approval" and "no bypass" together mean nothing can ever merge.
+That is not a configuration you can be talented enough to survive; it is a
+deadlock.
+
+**What you genuinely give up.** Nobody reads your code before it lands. The
+machine checks hold — tests, purity, policy, scanning — but there is no second
+judgement about whether the change is a good idea. OpenSSF Scorecard will score
+Code-Review low, and that is correct rather than unfair. Say so in the README
+instead of hoping nobody checks; a project honest about being one person is more
+credible than one implying otherwise.
+
+### Adding reviewers or managers later
+
+Yes — and the permission level decides what they can actually do. Read step 53
+first, because `triage` does **not** let someone approve or merge:
+
+```bash
+# A manager: reviews, approves, merges, owns an area.
+gh api --method PUT "orgs/$ORG/memberships/THEIR_USERNAME" -f role='member'
+gh api --method PUT "orgs/$ORG/teams/avise-maintainers/memberships/THEIR_USERNAME" \
+  -f role='member'
+
+# Someone who should approve but not own the repo: write is the minimum that counts.
+gh api --method PUT "orgs/$ORG/teams/avise-reviewers/repos/$NEW" -f permission='push'
+```
+
+Note the second command changes the *team's* permission from `triage` to `push`
+(write). Leave it at `triage` and its members' approvals will not satisfy the
+rule, with no error to tell you so.
+
+Adding a second maintainer costs nothing and changes nothing on its own: the
+bypass stays until you remove it in step 62. So you can add people, watch how
+review actually goes for a few weeks, and only then tighten.
+
 ```bash
 gh api --method PUT "orgs/$ORG/memberships/THEIR_USERNAME" -f role='member'
 gh api --method PUT "orgs/$ORG/teams/avise-maintainers/memberships/THEIR_USERNAME" -f role='member'
@@ -1463,15 +1554,28 @@ than the convenience.
 with `AVISE_REPO` set is one command per repository, and it is version
 controlled.
 
-## Step 66 — Install Allstar
+## Step 66 — Allstar: skip it, the hosted app is gone
 
-Allstar is an OpenSSF app that continuously checks organization security policy
-and files an issue when a repository drifts out of compliance. It is the
-organization-wide sibling of your `governance-drift.yml`.
+**Do not try to install Allstar.** The OpenSSF-hosted GitHub App was retired
+with Allstar v4.6, announced in `ossf/allstar` issue #881 on 2026-08-31, "due to
+funding constraints". https://github.com/apps/allstar now returns 404, so there
+is nothing to install. Earlier drafts of this runbook told you to install it;
+that instruction is dead.
 
-1. Install https://github.com/apps/allstar on `$ORG`, **all repositories**.
-2. Create a repository named `.allstar` in the organization.
-3. Add `allstar.yaml`:
+The project itself is **not** abandoned — `ossf/allstar` is still maintained and
+is not archived. What ended is OpenSSF running it for you. To use it now you
+self-host, either as a GitHub Action or as a service daemon.
+
+**For avise today, skip this step.** `governance-drift.yml` (step 92 of the
+governance runbook) already does for this repository what Allstar would do, and
+does it against the config in git rather than a separate `.allstar` repository.
+Allstar earns its keep at five or ten repositories, where per-repo workflows stop
+scaling. You have one.
+
+**When you do have several repositories,** the Action is where to start — it
+needs no app, no webhook and no daemon:
+
+1. Create a `.allstar` repository in the organization with `allstar.yaml`:
 
 ```yaml
 optConfig:
@@ -1480,11 +1584,16 @@ optConfig:
     - avise
 ```
 
-4. Add `branch_protection.yaml`, `binary_artifacts.yaml`,
+2. Add `branch_protection.yaml`, `binary_artifacts.yaml`,
    `outside_collaborators.yaml`, `dangerous_workflow.yaml` and
-   `security.yaml`, each with `action: issue`.
+   `security.yaml`, each with `action: issue`, so violations become issues
+   rather than silent failures.
+3. Run Allstar on a schedule from a workflow in that repository, following
+   https://github.com/ossf/allstar#readme. The configuration above carries over
+   from the hosted app as-is.
 
-Violations become issues rather than silent failures.
+If you ever find `allstar-app` still listed under **Settings — GitHub Apps** on
+the organization, uninstall it. It is a dead installation.
 
 ## Step 67 — Create the `.github` repository — the real management win
 

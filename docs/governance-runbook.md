@@ -1564,28 +1564,21 @@ Then in a workflow:
 App approval *does* count toward required reviews, which would hollow out step 86
 completely. This is the one mistake that undoes everything above.
 
-## Step 89 — Install Allstar
+## Step 89 — Allstar: skip it, the hosted app is gone
 
-Allstar is an OpenSSF app that continuously enforces security policy across an
-organization and files an issue when a repository drifts out of compliance. It is
-the organization-wide version of your step 92 drift detector.
+**There is nothing to install.** OpenSSF retired its hosted Allstar GitHub App
+with v4.6 — `ossf/allstar` issue #881, pinned 2026-08-31, "due to funding
+constraints" — and https://github.com/apps/allstar returns 404.
 
-1. Install https://github.com/apps/allstar on the organization.
-2. Create a repository named `.allstar` in the organization with `allstar.yaml`:
+Allstar the project is still maintained; only the free hosting ended. Using it
+now means self-hosting it, as a GitHub Action or a daemon.
 
-```yaml
-optConfig:
-  optOutStrategy: false      # opt in explicitly, per repository
-  optInRepos:
-    - avise
-```
-
-3. Add `branch_protection.yaml`, `binary_artifacts.yaml`,
-   `outside_collaborators.yaml` and `dangerous_workflow.yaml` with
-   `action: issue` so violations become issues rather than silent failures.
-
-**If an org-wide app is more than you want:** your step 92 workflow already
-covers this repository. Allstar's value is at five repositories, not one.
+**Skip this step.** Your step 92 drift workflow already covers this repository,
+checks the config that is in git, and costs nothing to run. Allstar's value was
+always at five or ten repositories rather than one, and now it also costs you a
+self-hosted thing to maintain. Revisit it when you have several repositories:
+start with the Action, per https://github.com/ossf/allstar#readme, and the
+`.allstar` configuration format is unchanged from the hosted app.
 
 ## Step 90 — Document who decides what
 
