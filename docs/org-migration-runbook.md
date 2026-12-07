@@ -131,10 +131,16 @@ cat > ~/.avise-migration <<'SH'
 export ORG=vivedly-labs         # the organization
 export OLD=Rohit-ATS/avise      # owner/repo, BOTH parts
 export NEW=$ORG/avise           # owner/repo, BOTH parts
+
+# Clone paths. Later steps say cd "$AVISE" rather than repeating these.
+# WSL: swap $HOME for /mnt/c/Users/rohit to point at the Windows clone.
+export AVISE="$HOME/OneDrive/ドキュメント/GitHub/avise"
+export DOTGH="$HOME/OneDrive/ドキュメント/GitHub/dot-github"
 SH
 
 source ~/.avise-migration
 echo "$OLD  ->  $NEW"
+[ -d "$AVISE" ] || echo "AVISE does not exist: fix the path above"
 ```
 
 Expect exactly `Rohit-ATS/avise  ->  vivedly-labs/avise`. **Run `source
@@ -668,21 +674,24 @@ cd "/mnt/c/Users/rohit/OneDrive/ドキュメント/GitHub/avise"
 cd ~/dev/avise
 ```
 
-Later steps write `cd "$AVISE"` rather than repeating that. Set it once, in
-whichever shell you are using, and the rest of the runbook works unchanged:
+Later steps write `cd "$AVISE"` rather than repeating that. **`$AVISE` comes
+from `~/.avise-migration`, which you wrote in step 3** {EM} so the only thing to do
+here is source it:
 
 ```bash
-# Windows, Git Bash:
-export AVISE="$HOME/OneDrive/ドキュメント/GitHub/avise"
-
-# WSL, pointing at the Windows clone:
-export AVISE="/mnt/c/Users/rohit/OneDrive/ドキュメント/GitHub/avise"
-
+source ~/.avise-migration
 cd "$AVISE" && git rev-parse --show-toplevel
 ```
 
-It does not survive a new terminal. Put the `export` in your `~/.bashrc` if you
-are going to be at this a while.
+If that file does not exist, or you are in WSL and it points at a Windows path,
+go back to step 3. WSL and Git Bash have different home directories and each
+needs its own copy.
+
+**An unset `$AVISE` fails quietly and strangely.** `cp "$AVISE/SECURITY.md" .`
+becomes `cp /SECURITY.md .` and reports `cannot stat '/SECURITY.md'`, which
+reads like the source file is missing rather than like the variable is empty.
+Any step here that mentions a missing file at a path starting with a bare `/`
+means you did not source the file.
 
 If `cd` fails, **stop**. In a pasted multi-line block bash runs the rest anyway,
 in whatever directory you were already in, and the output looks plausible{EM}that
