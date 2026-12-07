@@ -1,0 +1,38 @@
+name: Design change
+description: A new MCP tool, scope kind, operation, or dependency
+labels: [enhancement, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        avise has deliberate limits: 8 MCP tools, 7 scope kinds, 6 operations,
+        and two runtime dependencies. Several things are recorded as explicitly
+        out of scope in [`docs/decisions.md`](../../docs/decisions.md).
+
+        Changing one of those is a design decision, so it gets discussed here
+        before any code. A pull request that changes one without an accepted
+        issue will be closed.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What cannot be done today. Describe the situation, not the feature.
+    validations:
+      required: true
+  - type: textarea
+    id: why-existing
+    attributes:
+      label: Why the existing surface cannot cover it
+      description: Which of the 7 scope kinds and 6 operations you tried, and how each falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: invariants
+    attributes:
+      label: Effect on the invariants
+      description: |
+        Does this keep core pure? Keep the referee deterministic? Keep verdicts
+        independent of mission text? Keep leases expiring? If it weakens one,
+        say so plainly.
+    validations:
+      required: true

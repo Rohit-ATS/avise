@@ -1,0 +1,72 @@
+# Kubernetes' issue lifecycle, which is how a project with thousands of open
+# issues stays navigable: no activity for a while gets you `lifecycle/stale`,
+# longer gets `lifecycle/rotten`, longer still closes the issue. Any comment
+# resets it, and `lifecycle/frozen` exempts it permanently.
+#
+# The point is not tidiness. It is that an issue nobody has touched in four
+# months is usually not a commitment, and leaving it open makes the backlog
+# lie about what the project intends to do.
+name: lifecycle
+
+on:
+  schedule:
+    - cron: '31 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          days-before-issue-stale: 90
+          days-before-issue-close: 30
+          days-before-pr-stale: 45
+          days-before-pr-close: 30
+
+          stale-issue-label: lifecycle/stale
+          stale-pr-label: lifecycle/stale
+          close-issue-label: lifecycle/rotten
+          close-pr-label: lifecycle/rotten
+
+          # Never auto-close something a maintainer has committed to, or
+          # something an outside contributor has claimed.
+          exempt-issue-labels: 'lifecycle/frozen,priority/critical-urgent,priority/important-soon,triage/accepted'
+          exempt-pr-labels: 'lifecycle/frozen,do-not-merge/hold'
+          exempt-all-assignees: true
+          exempt-all-milestones: true
+
+          stale-issue-message: |
+            This has had no activity for 90 days, so it is marked `lifecycle/stale`.
+
+            That is not a judgement on whether it matters — it means nobody has
+            looked at it in a while. Any comment clears the label.
+
+            - Still relevant? Say so, or comment `/lifecycle frozen` to exempt it permanently.
+            - Want to fix it? Comment `/assign`.
+            - No longer relevant? Comment `/close`.
+
+            Without activity it will close in 30 days. Closing is cheap and reversible; comment `/reopen` any time.
+
+          stale-pr-message: |
+            This pull request has had no activity for 45 days, so it is marked `lifecycle/stale`.
+
+            Push a commit or leave a comment to clear the label. It will close in 30 days otherwise, and you can reopen it whenever you pick the work back up.
+
+          close-issue-message: |
+            Closing after 120 days with no activity.
+
+            This is housekeeping, not a verdict. If this still matters, comment `/reopen` — or open a fresh issue and reference this one.
+
+          close-pr-message: |
+            Closing after 75 days with no activity. Reopen whenever you want to pick it up again; the branch is untouched.
+
+          operations-per-run: 100
+          ascending: true   # oldest first, so a rate limit does not skip them forever

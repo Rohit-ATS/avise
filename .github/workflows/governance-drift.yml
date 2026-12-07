@@ -1,0 +1,96 @@
+# Daily audit of the repository's own protection.
+#
+# Settings are normally the one part of a project with no test and no review:
+# somebody clicks a checkbox and nobody finds out for a year. This compares
+# what is live on GitHub with what is committed in .github/rulesets/, and
+# opens an issue the moment they disagree.
+#
+# Kubernetes gets this property from Prow's branchprotector, which continuously
+# reconciles protection from a config file. This is the same idea with a
+# scheduled job instead of a cluster.
+name: governance-drift
+
+on:
+  schedule:
+    - cron: '7 8 * * *'
+  pull_request:
+    paths:
+      - '.github/rulesets/**'
+      - '.github/workflows/**'
+      - '.github/CODEOWNERS'
+      - 'scripts/github/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit live protection against git
+        id: audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          node scripts/github/check-governance.mjs --strict 2>&1 | tee /tmp/audit.txt && echo "drift=false" >> "$GITHUB_OUTPUT" || echo "drift=true" >> "$GITHUB_OUTPUT"
+          {
+            echo '### Governance audit'
+            echo
+            echo '```'
+            cat /tmp/audit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update a drift issue
+        if: steps.audit.outputs.drift == 'true' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TITLE="Governance drift detected"
+          BODY_FILE=/tmp/body.md
+          {
+            echo "The live protection on this repository no longer matches what is committed in \`.github/rulesets/\`."
+            echo
+            echo "This is either an unreviewed settings change, or a committed change that was never applied. Both are worth knowing about."
+            echo
+            echo '```'
+            cat /tmp/audit.txt
+            echo '```'
+            echo
+            echo "Reconcile from git:"
+            echo '```sh'
+            echo 'node scripts/github/rulesets.mjs apply'
+            echo 'node scripts/github/check-governance.mjs'
+            echo '```'
+            echo
+            echo "If the live state is the correct one, update the files in \`.github/rulesets/\` and open a pull request instead."
+            echo
+            echo "_Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}_"
+          } > "$BODY_FILE"
+
+          EXISTING=$(gh issue list --label "area/ci" --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file "$BODY_FILE"
+            echo "Commented on #$EXISTING"
+          else
+            gh issue create --title "$TITLE" \
+              --label "area/ci" --label "priority/important-soon" --label "lifecycle/frozen" \
+              --body-file "$BODY_FILE"
+          fi
+
+      - name: Fail the run so it is visible
+        if: steps.audit.outputs.drift == 'true'
+        run: |
+          echo "::error::Governance drift detected. See the job summary."
+          exit 1
