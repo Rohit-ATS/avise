@@ -12,7 +12,7 @@
 // Nothing from the dataset is written into this repository except the pair
 // list itself — the dataset is upstream's artifact and is never vendored.
 
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   SUBSET_PATH, datasetDir, harnessDir, loadPins, parseArgvFlags,
@@ -100,6 +100,36 @@ function datasetRevision(dataset) {
   return null;
 }
 
+/**
+ * The write itself, through a file descriptor opened exclusively. The check
+ * further up gives the clear refusal; this is what makes "frozen" true rather
+ * than likely — an exclusive create cannot be beaten by a file that appears
+ * between the check and the write.
+ */
+function writeSubset(body, force) {
+  let fd;
+  if (force) {
+    fd = openSync(SUBSET_PATH, 'w');
+  } else {
+    try {
+      fd = openSync(SUBSET_PATH, 'wx');
+    } catch (err) {
+      if (err.code === 'EEXIST') {
+        refuse(
+          `${SUBSET_PATH} appeared while this was running, and a frozen subset is not overwritten`,
+          'Something else wrote it. Read that file before replacing it, then pass --force if it really must go.',
+        );
+      }
+      throw err;
+    }
+  }
+  try {
+    writeFileSync(fd, body);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function main() {
   const { flags } = parseArgvFlags(process.argv.slice(2), {
     booleans: ['force', 'help'],
@@ -167,20 +197,7 @@ function main() {
   };
 
   const body = `${JSON.stringify(subset, null, 2)}\n`;
-  // Exclusive unless --force, so the file cannot appear between the check
-  // above and this write. "Frozen" has to hold against a race as well as
-  // against a second run of this script.
-  try {
-    writeFileSync(SUBSET_PATH, body, { flag: flags.force === true ? 'w' : 'wx' });
-  } catch (err) {
-    if (err.code === 'EEXIST') {
-      refuse(
-        `${SUBSET_PATH} appeared while this was running, and a frozen subset is not overwritten`,
-        'Something else wrote it. Read that file before replacing it, then pass --force if it really must go.',
-      );
-    }
-    throw err;
-  }
+  writeSubset(body, flags.force === true);
   say('');
   say(`${sym.ok}wrote ${SUBSET_PATH}`);
   say(`${sym.note}subset sha256: ${sha256(body)}`);
