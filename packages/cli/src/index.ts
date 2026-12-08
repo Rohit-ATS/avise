@@ -44,3 +44,4 @@ export {
   type SinceWindow,
 } from './replay.js';
 export { runDash, type DashOptions, type DashRunning } from './dash.js';
+export { health, renderHealth, type HealthCommandOptions } from './health.js';

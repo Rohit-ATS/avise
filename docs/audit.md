@@ -236,5 +236,7 @@ reason a verdict is worth anything.
 
 ## See also
 
+- [`docs/health.md`](health.md) — the same log read as six health numbers,
+  with a healthy range beside each
 - [`docs/decisions.md`](decisions.md) — why the log is shaped this way
 - [`docs/governance.md`](governance.md) — how changes to the referee are reviewed

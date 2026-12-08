@@ -77,3 +77,19 @@ export {
   type ReplayTimeline,
   type ReplayWindow,
 } from './replay.js';
+
+export {
+  healthReport,
+  DECLARES_PER_WRITE_CEILING,
+  DECLARES_PER_WRITE_FLOOR,
+  EXPIRED_UNRELEASED_CEILING,
+  HEALTH_SCHEMA_VERSION,
+  HEALTH_WINDOW_MS,
+  NEAR_MISS_ACTED_FLOOR,
+  type HealthEvent,
+  type HealthMetric,
+  type HealthMetricId,
+  type HealthOptions,
+  type HealthReport,
+  type HealthStatus,
+} from './health.js';
