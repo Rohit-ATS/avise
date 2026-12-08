@@ -145,9 +145,35 @@ that no claim covers actually fail:
 avise init --strict
 ```
 
-That installs a Claude Code `PreToolUse` hook on `Write`/`Edit` and a git
-`pre-commit` hook. Both fail open on their own errors, and the pre-commit hook
-honours `AVISE_SKIP=1` so a human is never trapped.
+That installs a Claude Code `PreToolUse` hook on `Write`/`Edit`, a git
+`pre-commit` hook, and a `.avise/policy.toml` exempting the paths nobody
+coordinates over — lockfiles, generated output, vendored code.
+
+The two hooks fail in **opposite directions**, and that is the design:
+
+| situation | write | commit |
+| --- | --- | --- |
+| nothing covers it | **refuse** | **refuse** |
+| the referee could not be reached | **refuse** | **allow** |
+
+A write avise could not check is refused, because the referee must not approve
+what it could not see. A commit avise could not check is allowed, because a
+broken referee must never stop a person from saving their work. `AVISE_SKIP=1`
+gets a human past the commit hook, and is recorded.
+
+Before a refusal bites, ask why:
+
+```bash
+avise guard --explain src/payments.ts
+```
+
+Every refusal and every override is counted, and `avise doctor` reports the
+override rate. Above roughly 20% it says plainly that the matrix is wrong —
+not that your agents are careless — because the alternative to fixing it is
+somebody switching enforcement off.
+
+Full contract, including the guard's exit codes:
+[`docs/enforcement.md`](docs/enforcement.md).
 
 ## The loop an agent follows
 
@@ -213,9 +239,20 @@ escalate_after   = 2
 
 [overrides]
 "file:package-lock.json" = "warn"   # downgrade a noisy path
+
+[paths]
+"package-lock.json" = "allow"       # needs no claim at all
+"dist/**"           = "allow"
 ```
 
-`[overrides]` only ever downgrades a verdict. Nothing can raise one.
+`[overrides]` only ever downgrades the **verdict** the referee reaches about a
+scope two agents both declared. Nothing can raise one.
+
+`[paths]` is a different thing at a different layer: it exempts a **file** from
+needing a claim, at the guard. `allow` or `claim`, first match wins, with `*`,
+`**` and `?`. An allowed write is allowed with a warning and recorded, never
+silently. `avise init --strict` seeds the usual suspects. Which to reach for:
+[`docs/enforcement.md`](docs/enforcement.md).
 
 ## Layout
 
@@ -225,9 +262,10 @@ escalate_after   = 2
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
 | `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
 | `packages/cli` | `avise init / status / guard / replay / blame / arbitrate / doctor / mission / mcp`. |
-| `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |
+| `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates, and the asymmetry between them. |
 
 Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).
+Strict mode, the hooks and the override rate: [`docs/enforcement.md`](docs/enforcement.md).
 Auditing the event log: [`docs/audit.md`](docs/audit.md).
 Running avise across machines: [`docs/cross-machine.md`](docs/cross-machine.md).
 
