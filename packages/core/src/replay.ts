@@ -301,6 +301,17 @@ function headlineFor(ev: ReplayEvent, keys: readonly string[]): string {
     }
     case 'write.blocked':
       return `write BLOCKED ${str(p['normKey']) ?? list(keys)} — ${str(p['reason']) ?? 'no claim covered it'}`;
+    case 'write.override': {
+      // The two kinds read differently and must not be blurred: one is a
+      // human rejecting the verdict, the other a rule they wrote in advance.
+      const why = str(p['override']);
+      const where = str(p['normKey']) ?? list(keys);
+      if (why === 'policy') {
+        const pattern = str(p['pattern']);
+        return `write ALLOWED ${where} by policy${pattern === null ? '' : ` ("${pattern}")`}`;
+      }
+      return `write OVERRIDDEN ${where} — refused, and allowed anyway`;
+    }
     case 'scope.queried':
       return `queried ${str(p['normKey']) ?? list(keys)}`;
     default:
@@ -336,6 +347,7 @@ function keysFor(ev: ReplayEvent): string[] {
       return keysOf(p['scopeKeys']);
     case 'write.allowed':
     case 'write.blocked':
+    case 'write.override':
     case 'scope.queried': {
       const key = str(p['normKey']) ?? keyOf(str(p['scope']) ?? '');
       return key === null ? [] : [key];
@@ -608,7 +620,7 @@ function closesWithoutOpens(events: readonly ReplayEvent[]): ReplayGap[] {
 
 // -------------------------------------------------------------- the timeline
 
-const WRITE_TYPES: readonly string[] = ['write.allowed', 'write.blocked'];
+const WRITE_TYPES: readonly string[] = ['write.allowed', 'write.blocked', 'write.override'];
 
 /**
  * Reconstructs the timeline. Pure: the same events in sequence order always

@@ -29,6 +29,22 @@ export {
 
 export { verdictFor, matrixPairs } from './matrix.js';
 
+export { matchesGlob, firstMatch } from './pathmatch.js';
+
+export {
+  bearsOn,
+  decideGuard,
+  overrideHealth,
+  GUARD_EXIT,
+  OVERRIDE_RATE_EMERGENCY,
+  type GuardDecision,
+  type GuardExit,
+  type GuardFacts,
+  type GuardReason,
+  type OverrideCounts,
+  type OverrideHealth,
+} from './guard.js';
+
 export { evaluate } from './evaluate.js';
 
 export {

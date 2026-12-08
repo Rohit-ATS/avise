@@ -63,9 +63,16 @@ measurable at all.
 
 | type | payload | what it records |
 |---|---|---|
-| `write.allowed` | `normKey`, `covered`, `operation`, `intentId`, `expiresAt` | the guard checked a write and a held claim covered it. |
-| `write.blocked` | `normKey`, `covered`, `heldByOther`, `reason` | the guard checked a write and nothing covered it. |
+| `write.allowed` | `normKey`, `reason`, `claimId` | the guard checked a write and a held claim covered it. `reason` is `claim-exact` or `claim-ancestor` — a claim on a directory above the file. |
+| `write.blocked` | `normKey`, `reason`, `heldBy` | the guard checked a write and nothing covered it. `reason` is `unclaimed`, `held-by-other` or `unknown-agent`. |
+| `write.override` | `normKey`, `reason`, `override`, `pattern` | the guard would have refused, and the write happened anyway. `override` is `skip` (a human set the verdict aside: `AVISE_SKIP`, `AVISE_OVERRIDE`) or `policy` (a `[paths]` exemption, with the `pattern` that matched). |
 | `scope.queried` | `normKey` | somebody called `query_scope`. This is what distinguishes a block an agent investigated from one it ignored. |
+
+The two kinds of `write.override` must not be read as one number. A `skip` is
+a human rejecting avise's verdict and is the numerator of the override rate;
+a `policy` allowance is a rule the human wrote in advance. `avise doctor`
+reports them on separate lines, and
+[`enforcement.md`](enforcement.md) says why.
 
 ---
 
@@ -74,7 +81,7 @@ measurable at all.
 Read this part before you conclude anything from a replay.
 
 **avise sees a write only through the guard hook.** On a default (advisory)
-install there is no hook, so `write.allowed` and `write.blocked` never appear —
+install there is no hook, so the `write.*` events never appear —
 and a timeline with no writes in it is not evidence that no agent wrote outside
 its claim. It is evidence that nobody looked. `avise replay` says so, in those
 words, whenever the log holds no write observation. Install the hook with:
