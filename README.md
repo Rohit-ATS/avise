@@ -4,6 +4,7 @@
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/vivedly-labs/avise/badge)](https://scorecard.dev/viewer/?uri=github.com/vivedly-labs/avise)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![npm](https://img.shields.io/npm/v/@avise/cli.svg)](https://www.npmjs.com/package/@avise/cli)
+[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/vivedly-labs/avise?utm_source=readme&utm_medium=badge)
 
 **Agents declare what they're about to change, before they change it.**
 Colliding plans get blocked pre-write, not discovered at merge.
