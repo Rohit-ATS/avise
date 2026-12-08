@@ -4,6 +4,7 @@ import { ensureDbDir, resolvePaths } from '@avise/server';
 import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
 import { init, renderInit } from './init.js';
+import { blame, replay, resolveSinceWindow } from './replay.js';
 import { parseRelayUrl, runMcpRelay } from './mcp.js';
 import { checkRelay } from './relay-doctor.js';
 
@@ -15,6 +16,10 @@ Usage:
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
+  avise replay [--json]                      what happened, in order, with durations
+  avise replay --since <ref>                 scoped to a git ref, or a <a>..<b> range
+  avise replay --conflict <id>               one conflict, end to end
+  avise blame <path> [--json]                who claimed this scope, under which intent
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
   avise mcp --relay <url> --token <tok>      serve MCP over stdio via a relay
@@ -35,6 +40,12 @@ MCP client cannot speak the HTTP transport: it serves MCP over stdio and
 proxies every call to the relay, keeping no ledger and no cache of its own. If
 the relay cannot be reached, its tools refuse — they never report "clear",
 because a write must not be approved by a referee that was not consulted.
+
+"replay" and "blame" read the ledger and never write to it, so every verdict
+avise ever gave can be audited rather than trusted. When the event log has
+holes — a crashed agent, a ledger restored from a backup — they say so above
+the timeline rather than present a fragment as the whole story. The full
+contract, including what the log does NOT contain, is in docs/audit.md.
 `;
 
 const VERSION = '0.1.0';
@@ -53,9 +64,12 @@ try {
       strict: { type: 'boolean', default: false },
       agent: { type: 'string' },
       file: { type: 'string' },
+      json: { type: 'boolean', default: false },
       allow: { type: 'boolean', default: false },
       deny: { type: 'boolean', default: false },
       note: { type: 'string' },
+      since: { type: 'string' },
+      conflict: { type: 'string' },
       relay: { type: 'string' },
       token: { type: 'string' },
       constraint: { type: 'string', multiple: true },
@@ -157,6 +171,46 @@ switch (command) {
           agent: values.agent as string,
           file: values.file as string,
           repoRoot: paths.repoRoot,
+        }),
+      ),
+    );
+    break;
+  }
+
+  case 'replay': {
+    const since =
+      values.since === undefined
+        ? undefined
+        : resolveSinceWindow(values.since, resolvePaths({ ...dbOpt }).repoRoot);
+    if (since !== undefined && 'error' in since) fail(since.error, since.hint);
+    emit(
+      withLedger((ledger) =>
+        replay(ledger, {
+          json: values.json === true,
+          ...(since !== undefined ? { since } : {}),
+          ...(values.conflict !== undefined ? { conflict: values.conflict } : {}),
+        }),
+      ),
+    );
+    break;
+  }
+
+  case 'blame': {
+    const target = positionals.slice(1).join(' ').trim();
+    if (target === '') {
+      fail(
+        'blame needs a path or a scope key',
+        'avise blame src/payments.ts   |   avise blame symbol:Payment.charge',
+      );
+    }
+    const paths = resolvePaths({ ...dbOpt });
+    emit(
+      withLedger((ledger) =>
+        blame(ledger, {
+          target,
+          repoRoot: paths.repoRoot,
+          cwd: process.cwd(),
+          json: values.json === true,
         }),
       ),
     );

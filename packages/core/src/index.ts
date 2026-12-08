@@ -38,3 +38,26 @@ export {
   formatDuration,
   formatMission,
 } from './format.js';
+
+export {
+  blameFor,
+  buildTimeline,
+  conflictDetail,
+  findGaps,
+  REPLAY_SCHEMA_VERSION,
+  strictlyInside,
+  type BlameClaim,
+  type BlameDeclaration,
+  type BlameMatch,
+  type BlameReport,
+  type BlameWrite,
+  type ConflictReplay,
+  type ConflictSide,
+  type GapKind,
+  type ReplayEntry,
+  type ReplayEvent,
+  type ReplayGap,
+  type ReplayOptions,
+  type ReplayTimeline,
+  type ReplayWindow,
+} from './replay.js';

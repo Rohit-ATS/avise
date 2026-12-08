@@ -554,6 +554,95 @@ case is filtered out and then missed when it counts.
 An address the check cannot classify is treated as exposed. Over-warning costs
 a line of output; under-warning costs the thing the warning exists for.
 
+## 26. Replay reconstructs from the event log alone, and never from live state
+
+`avise replay` and `avise blame` answer from `events` and nothing else. They do
+not consult `claims`, `conflicts` or `intents`, even though all three hold the
+same facts in a shape that is easier to query.
+
+The reason is what the commands are for. avise asks an agent to accept a
+verdict it did not compute and asks a human to accept an arbitration record as
+the account of what happened. The only thing that makes either worth anything
+is that somebody holding a copy of the audit trail can recompute the account
+and get the same answer. A report that joins the log against current table
+state is not reproducible from the trail: the tables are the referee's working
+memory, and they are mutable by design.
+
+So the reconstruction is a pure function in `packages/core` — the same place
+and for the same reason as the referee itself, where the purity lint makes a
+clock, a filesystem or a database a build failure rather than a convention.
+
+Two consequences worth naming:
+
+- **Both sides of a conflict are read out of `intent.declared` rows**, not out
+  of the `conflicts` table, even though the table stores them directly.
+- **`avise blame` answers for released and expired claims**, which live-state
+  reads cannot: `scopeHolders` only knows about leases held right now, and the
+  moment a block most needs explaining is after the lease has gone.
+
+## 27. An audit path is typed against a ledger subset, because the obvious reads mutate
+
+`Ledger.status()`, `activeScopes()`, `scopeHolders()` and `heldFor()` each call
+`expireStaleLeases()`, which UPDATEs `claims` and appends `claim.expired`
+rows. That follows from decision 5 — expiry is lazy, so a read is the thing
+that notices a lapsed lease — and it is correct: a crashed agent must not be
+able to wedge the repository.
+
+It is also a trap for a read-only command. The first `avise replay` on a ledger
+holding a stale lease would append entries and then print them back as history:
+the one failure an audit command cannot be allowed to have.
+
+Remembering which four methods are unsafe is a convention, and conventions
+lose. So `packages/ledger` exports `ReadOnlyLedger` — `events`, `agents`,
+`getAgent`, every one a single indexed SELECT — and the audit commands take
+that. `Ledger` satisfies it structurally, so no call site changed; what changed
+is that reaching for a mutating method from inside `replay` or `blame` is now a
+compile error.
+
+A test sets up a lease that lapsed an hour ago, runs every audit command,
+asserts `events` and `claims` are byte-identical, and then expires the lease by
+hand to prove the setup was not vacuous.
+
+## 28. A replay says when it is incomplete, rather than looking complete
+
+The hard part of replay is not the timeline. It is that an event log can be
+missing rows — a ledger restored from a backup, a copied half-written file, a
+truncated WAL — and a partial history rendered in the same confident shape as a
+complete one is worse than no history at all. The reader draws conclusions from
+an absence that is really ignorance.
+
+`events.seq` is an autoincrementing primary key and the schema forbids UPDATE
+and DELETE (decision 7), which together make damage *detectable*: a hole in the
+sequence cannot be produced by anything avise does. So replay checks for five
+kinds of it — missing rows, a log that starts mid-stream, a clock that went
+backwards, an actor that never registered, and a closing record whose opening
+record is absent — and prints the findings above the timeline, with the count of
+rows provably gone.
+
+Nothing is repaired and nothing is inferred away. The findings are data in the
+`--json` shape too, so a tool can refuse to aggregate a damaged log.
+
+The same principle governs the other absence, and it is the more common one: on
+an advisory install there is no guard hook, so no write was ever observed and
+none appears in the timeline. Replay says, in those words, that an absent write
+means "not observed" and never "did not happen" — the same failure
+`docs/leaderboard.md` names for the metrics.
+
+## 29. `--since <ref>` maps a git ref to a time window, and says so every time
+
+The event log holds no commits, so scoping a replay by a git ref can only mean
+one thing: resolve the ref to its commit time and filter by timestamp. That is
+genuinely useful for finding the right stretch of log, and genuinely misleading
+if a reader takes it for a statement about a commit — work in a commit may have
+been declared before it was authored, an unrelated event may sit inside the
+window, and a rebase moves the boundary.
+
+Rather than drop the flag or pretend the mapping is exact, the output names the
+window it resolved, says the scoping is by commit time and not by content, and
+points at the unscoped run. An unresolvable ref is an error carrying git's own
+message, never an empty timeline: "nothing happened then" and "wrong ref" must
+not look alike.
+
 ## Deliberately not built in v0.1
 
 Dashboard or any UI. tree-sitter containment — `nullResolver` is

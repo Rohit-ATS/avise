@@ -22,3 +22,13 @@ export { AGENT_PROBES, detectAgents, type DetectedAgent } from './detect.js';
 export { installClaudeHook, installPreCommitHook } from './hooks.js';
 export { AVISE_MD, INCLUDE_LINE } from './avise-md.js';
 export type { Change } from './fsutil.js';
+export {
+  blame,
+  blameKeyFor,
+  replay,
+  resolveSinceWindow,
+  type BlameCommandOptions,
+  type ReplayCommandOptions,
+  type SinceError,
+  type SinceWindow,
+} from './replay.js';
