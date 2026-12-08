@@ -136,10 +136,13 @@ reasoning in [`docs/decisions.md`](docs/decisions.md).
   database. `npm run lint` enforces this and CI runs it.
 - Runtime dependencies are exactly `better-sqlite3` and
   `@modelcontextprotocol/sdk`. Everything else is Node's standard library.
-- Exactly 8 MCP tools, 7 scope kinds, 6 operations. Adding one is a design
-  change: open an issue first.
+- Exactly 8 MCP tools, 9 scope kinds, 6 operations, 5 contract shapes. Adding
+  one is a design change: open an issue first.
 - Under-block rather than over-block. An uncertain verdict returns `warn`,
-  never `block`. A false positive makes people uninstall the tool.
+  never `block`. A false positive makes people uninstall the tool. The
+  near-miss naming check is where this bites hardest: it is capped at `warn`
+  in the type system, and its false-positive corpus is deliberately larger
+  than its true-positive one.
 - Leases are advisory and expire. A crashed agent must never be able to wedge
   a repository.
 - The `events` table is append-only. No `UPDATE`, no `DELETE`.
