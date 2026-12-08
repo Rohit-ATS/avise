@@ -133,6 +133,10 @@ learns your repository's shape and your agents' plans, and nothing further. If
 that shape is itself sensitive, run the server locally over stdio, which is the
 default.
 
+Running a relay in practice — binding, tokens, rotation, and what `avise
+doctor --relay` checks — is in
+[`docs/cross-machine.md`](docs/cross-machine.md).
+
 ## What is in scope
 
 avise sits in the path of agents writing to a repository, which makes a few

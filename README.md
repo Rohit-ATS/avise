@@ -132,6 +132,10 @@ A relay sees scope names, intent summaries and decisions. It never sees file
 contents, diffs or source code — see
 [the trust model](SECURITY.md#what-a-relay-can-see-and-what-it-cannot).
 
+Running one for a team, how agents join, and a worked two-host example:
+[`docs/cross-machine.md`](docs/cross-machine.md). `avise doctor --relay <url>
+--token <tok>` checks reachability, the token and clock skew, each with the fix.
+
 ### Enforcing it
 
 By default avise is advisory: agents must choose to call it. To make writes
@@ -203,6 +207,7 @@ escalate_after   = 2
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |
 
 Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).
+Running avise across machines: [`docs/cross-machine.md`](docs/cross-machine.md).
 
 ## Benchmark
 

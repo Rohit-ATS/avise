@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
 import { init, renderInit } from './init.js';
 import { parseRelayUrl, runMcpRelay } from './mcp.js';
+import { checkRelay } from './relay-doctor.js';
 
 const USAGE = `avise — coordination for parallel AI coding agents
 
@@ -15,13 +16,13 @@ Usage:
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
-  avise doctor                               check the install, and say how to fix it
+  avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
   avise mcp --relay <url> --token <tok>      serve MCP over stdio via a relay
 
 Options:
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   --relay <url> coordinate through an "avise-server --http" relay instead of a
-                local ledger file. Only for "avise mcp".
+                local ledger file. For "avise mcp" and "avise doctor".
   --token <tok> the relay's join token, printed by the relay on startup.
   -h, --help    show this
   -v, --version show the version
@@ -210,6 +211,25 @@ switch (command) {
   }
 
   case 'doctor': {
+    // With a relay configured there is no local ledger, and there is not
+    // supposed to be one: opening or creating a file here would invent local
+    // state for a mode whose whole point is not having any.
+    if (values.relay !== undefined) {
+      const relay = parseRelayUrl(values.relay);
+      if ('error' in relay) fail(relay.error, relay.hint);
+      const token = (values.token ?? '').trim();
+      if (token === '') {
+        fail(
+          'doctor --relay needs --token <tok>',
+          'Without a token the relay cannot be asked anything, so auth and clock skew ' +
+            'cannot be checked. The relay prints a join token on startup.',
+        );
+      }
+      const checks = await checkRelay({ url: relay.url, token });
+      emit(doctor(null, null, { ...dbOpt, relay: { url: relay.url, checks } }));
+      break;
+    }
+
     const paths = resolvePaths({ ...dbOpt });
     ensureDbDir(paths.dbPath);
     let ledger: Ledger | null = null;

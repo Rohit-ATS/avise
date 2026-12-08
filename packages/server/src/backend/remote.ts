@@ -123,7 +123,7 @@ export interface RemoteBackendOptions {
  * pattern is genuinely quadratic, and a loop is linear and needs no argument
  * about who controls the input. 0x2f is '/'.
  */
-function withoutTrailingSlashes(url: string): string {
+export function withoutTrailingSlashes(url: string): string {
   let end = url.length;
   while (end > 0 && url.charCodeAt(end - 1) === 0x2f) end -= 1;
   return url.slice(0, end);
@@ -153,8 +153,16 @@ export class RemoteBackend implements LedgerBackend {
     this.#fetch = opts.fetch ?? globalThis.fetch;
   }
 
-  /** The token to present for `exposure`. */
-  #credentialFor(exposure: 'join' | 'agent'): string {
+  /**
+   * The token to present for `exposure`.
+   *
+   * Enrolment always presents the join token. Everything else presents the
+   * agent's own once there is one, and falls back to the join token before
+   * enrolment — which the relay accepts only for `any` methods, so a call that
+   * needs an identity still fails with the relay's own message rather than a
+   * silent downgrade.
+   */
+  #credentialFor(exposure: 'join' | 'agent' | 'any'): string {
     if (exposure === 'join') return this.#joinToken;
     return this.#agentToken ?? this.#joinToken;
   }

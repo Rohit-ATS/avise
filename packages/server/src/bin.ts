@@ -3,6 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { createServer as createHttpServer } from 'node:http';
 import { parseArgs } from 'node:util';
 import { STDIO_TRUST_NOTE } from './auth.js';
+import { exposureWarning } from './bind.js';
 import { createRequestHandler, establishJoinToken } from './http.js';
 import { createContext, createServer, SERVER_VERSION } from './server.js';
 
@@ -21,7 +22,9 @@ Options:
   --db <path>    ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   --http         serve over HTTP instead of stdio
   --port <n>     HTTP port (default 7391)
-  --host <addr>  HTTP bind address (default 127.0.0.1)
+  --host <addr>  HTTP bind address (default 127.0.0.1). Anything other than
+                 loopback is reachable from other machines; the server says so
+                 at startup and docs/cross-machine.md covers it.
   --join-token <value>
                  the token an agent must present to register over HTTP.
                  Omitted, one is generated and printed on startup. Only its
@@ -74,6 +77,11 @@ async function runHttp(): Promise<void> {
     ctx,
     values['join-token'] !== undefined ? values['join-token'] : undefined,
   );
+
+  // Before the socket opens, so the warning is read as a precondition of
+  // what follows rather than as a complaint about it.
+  const warning = exposureWarning(values.host, port);
+  if (warning !== null) process.stderr.write(`${warning}\n\n`);
 
   const http = createHttpServer(createRequestHandler(ctx));
 
