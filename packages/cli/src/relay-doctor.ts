@@ -13,6 +13,8 @@
  * trusted when it is quiet.
  */
 
+import { withoutTrailingSlashes } from '@avise/server';
+
 export interface RelayDiagnosis {
   level: 'ok' | 'warn' | 'error';
   what: string;
@@ -122,7 +124,9 @@ function errorOf(body: unknown): string | null {
  * answering, and a guess would be worse than the gap.
  */
 export async function checkRelay(opts: RelayProbeOptions): Promise<RelayDiagnosis[]> {
-  const url = opts.url.replace(/\/+$/, '');
+  // One definition, shared with RemoteBackend. The regex form was quadratic
+  // on a run of slashes, which CodeQL reports as polynomial ReDoS.
+  const url = withoutTrailingSlashes(opts.url);
   const timeoutMs = opts.timeoutMs ?? 5_000;
   const doFetch = opts.fetch ?? globalThis.fetch;
   const clock = opts.clock ?? ((): number => Date.now());

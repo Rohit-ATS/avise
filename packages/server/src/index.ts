@@ -12,6 +12,7 @@ export {
 export {
   createBackend,
   LocalBackend,
+  withoutTrailingSlashes,
   RelayError,
   RelayMethodUnavailableError,
   RelayUnreachableError,

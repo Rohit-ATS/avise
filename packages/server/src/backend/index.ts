@@ -8,6 +8,7 @@ export {
   RelayMethodUnavailableError,
   RelayUnreachableError,
   RemoteBackend,
+  withoutTrailingSlashes,
   type RemoteBackendOptions,
 } from './remote.js';
 export {

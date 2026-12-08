@@ -123,7 +123,7 @@ export interface RemoteBackendOptions {
  * pattern is genuinely quadratic, and a loop is linear and needs no argument
  * about who controls the input. 0x2f is '/'.
  */
-function withoutTrailingSlashes(url: string): string {
+export function withoutTrailingSlashes(url: string): string {
   let end = url.length;
   while (end > 0 && url.charCodeAt(end - 1) === 0x2f) end -= 1;
   return url.slice(0, end);
