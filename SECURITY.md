@@ -133,8 +133,48 @@ learns your repository's shape and your agents' plans, and nothing further. If
 that shape is itself sensitive, run the server locally over stdio, which is the
 default.
 
-Running a relay in practice — binding, tokens, rotation, and what `avise
-doctor --relay` checks — is in
+### Availability of an exposed relay
+
+A relay reachable from other machines holds the ledger every agent on the team
+depends on, so denial of service is a real consequence rather than a nuisance.
+Four things are bounded, each configurable and each refusing with a status that
+names the cause:
+
+| Bound | Past it |
+| --- | --- |
+| Request body size (`--max-body-bytes`) | `413`, decided before the body is parsed and before authentication |
+| Requests per minute per token (`--rate-limit`) | `429` with `Retry-After` |
+| In-flight requests (`--max-concurrent`) | `503` with `Retry-After` |
+| Request duration (`--request-timeout`) | `504` |
+
+Rate limiting is keyed on the SHA-256 of the presented token, never the
+plaintext, and is applied before the credential is resolved against the ledger
+— so a flood of invalid tokens is bounded too. The limiter's state is held in
+memory and idle entries are evicted, so it cannot be grown without bound by
+rotating tokens.
+
+`/health` is exempt from the rate limit and the concurrency cap, because a
+probe that fails under load causes the restart that makes the load worse. It is
+not exempt from the shutdown refusal.
+
+### The request log never contains a credential
+
+The relay logs one line of JSON per request. The token appears in no field at
+any verbosity — not the plaintext and not its hash, since a hash is a stable
+per-agent identifier that correlates every line an agent produced, and logs get
+pasted into issues. `agent_id` is used for correlation instead.
+
+Intent summaries and scope lists are withheld at the default level, so the
+default output is safe to ship to a log aggregator that has not been audited.
+`--log-level verbose` includes them.
+
+`/metrics` requires a credential — either the join token or any agent's own —
+because claim and conflict counts over time describe a team's activity.
+`/health` remains the only unauthenticated route. No metric label carries an
+`agent_id`, a scope name or a path.
+
+Running a relay in practice — binding, tokens, rotation, the limits, and what
+`avise doctor --relay` checks — is in
 [`docs/cross-machine.md`](docs/cross-machine.md).
 
 ## What is in scope

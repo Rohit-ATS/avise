@@ -608,6 +608,132 @@ case is filtered out and then missed when it counts.
 An address the check cannot classify is treated as exposed. Over-warning costs
 a line of output; under-warning costs the thing the warning exists for.
 
+## 26. The limits on the HTTP surface, and what each refuses with
+
+Once `--host` can be a non-loopback address, every unbounded thing in the HTTP
+path is a way to take down the process holding a team's ledger. The caps
+themselves are not interesting; four of the decisions around them are.
+
+**Size is judged before parsing, and before authentication.** `Content-Length`
+is checked first because it allows a refusal without reading a byte, but it is
+a claim by the client — a chunked request makes no claim at all — so bytes are
+also counted as they arrive and reading stops the moment the total passes the
+ceiling. Authentication comes after, because the body is where the claimed
+`agent_id` lives: a size check that ran after auth would have to read the body
+to find out whether it was allowed to read the body.
+
+The response is written *before* the remainder is discarded. Closing a socket
+with unread data in its receive buffer sends a TCP reset, and the client then
+reports `ECONNRESET` instead of reading the 413 that would have told it what it
+did wrong. Draining after the fact is not the same as buffering: the bytes are
+never accumulated, concatenated or parsed, which is what the limit is for.
+
+**Rate limiting is keyed on the token's hash, and runs before the ledger
+lookup.** The hash is already computed during authentication and does not need
+the token to be *resolved*, so limiting here also bounds a flood of invalid
+tokens — each of which would otherwise cost a ledger read. The plaintext is
+never the key: the map outlives the request, and secret material in a
+long-lived map is secret material in a heap dump. Keying on IP instead would
+punish an office behind one NAT for one agent's retry loop.
+
+A token bucket rather than a fixed window, because a fixed window lets a client
+send two full allowances back to back across the boundary — precisely the burst
+the limit exists to flatten — and because a bucket can compute an honest
+`Retry-After` instead of guessing one. `Retry-After` is never zero: a zero
+invites the retry that is already the problem.
+
+**`429` and `503` are different diagnoses and do not share a status.** `429`
+means "you, specifically, are asking too often", and sends the reader to their
+own client, which is where the retry loop is. `503` means the relay is
+saturated by everyone, or shutting down, and nothing is wrong with the caller.
+Collapsing them would send half of all readers to the wrong place.
+
+**`/health` is exempt from the rate limit and from the concurrency cap.** A
+health check that starts failing under load causes the restart that makes the
+load worse, and it costs a constant to serve. It is *not* exempt from the
+shutdown refusal: a load balancer learning that this instance is going away is
+how it stops sending traffic here.
+
+## 27. The request log withholds the token and, by default, the prose
+
+One line of JSON per request, and the interesting part is what is missing.
+
+The token never appears at any level — not the plaintext, and not its hash. A
+hash is a stable per-agent identifier that correlates every line an agent ever
+produced, and logs get pasted into issues and support tickets. `agent_id` is
+the right identifier for correlation and is already not a secret. The record
+type has no field for either, so this is enforced by construction rather than
+by remembering to strip a key.
+
+Intent summaries and scope lists are withheld at the default level. A summary
+is prose a developer wrote about work in progress; scope names are the
+coordination product, which makes them more defensible, but the default has to
+be safe to ship to an aggregator nobody has audited, and that argues for
+neither. `verbose` includes both, because someone debugging their own relay
+should be able to see everything they already own.
+
+stdout is the destination over HTTP and nothing is logged over stdio, where
+stdout is the MCP protocol stream — a log line there corrupts it for the
+client, which `test/integration/relay-processes.test.ts` asserts.
+
+## 28. Metrics are hand-written, authenticated, and carry no unbounded labels
+
+Prometheus text format, built with string concatenation. `prom-client` would be
+a production dependency in a server whose job is to be trustworthy
+infrastructure, in exchange for a format that is stable, documented and
+line-oriented.
+
+**Authenticated, unlike `/health`.** Claim and conflict counts over time
+describe a team's internal activity, and "health is the only unauthenticated
+route" is a property worth keeping as routes get added. Prometheus takes a
+`bearer_token` in a scrape config, so this costs one line of configuration.
+Either credential is accepted — the same `any` exposure the clock uses, for the
+same reason: an operator holds the join token before any agent has enrolled.
+
+**No label carries an `agent_id`, a scope name or a path.** A label is a
+dimension per distinct value and a relay sees arbitrarily many of all three;
+that is how a metrics endpoint becomes the memory leak it was added to detect.
+Per-agent detail belongs in the request log, which has no such constraint.
+
+**Active claims are read at scrape time, not counted.** Leases expire on a
+clock. A counter incremented on claim and decremented on release drifts
+permanently out of step the first time a lease lapses unreleased, and nothing
+ever corrects it. A failed read omits the gauge rather than reporting zero: a
+zero would read as "nothing is claimed", which is a statement about the ledger
+we are in no position to make.
+
+Every series is present at zero from startup. A series that appears only once
+it is non-zero makes `rate()` return nothing instead of zero, and "no data"
+then looks identical to "no problems" on a dashboard.
+
+## 29. The listener closes after the drain, not before
+
+The original shutdown called `http.close()` and exited from its callback. That
+callback fires only once every connection has ended, with no bound and no way
+to interrupt it, so an idle keep-alive socket held it indefinitely and the
+process sat there until the supervisor sent `SIGKILL` — at which point the
+ledger was closed by the kernel rather than by us. SQLite killed
+mid-transaction is how a WAL is left needing recovery, and this is the file
+holding the team's claims.
+
+The order is: stop accepting **at the gate**, drain, close the listener, close
+the ledger. Closing the listener first is the trap: it means awaiting exactly
+what the drain exists to wait on, one line earlier and without the deadline.
+Keeping the socket accepting during the drain window is also what lets a client
+receive the `503` that distinguishes "shutting down" from "crashed".
+
+In-flight requests are allowed to finish, because losing a `claim_scope` that
+was already granted leaves the ledger and the agent disagreeing about who holds
+a lease. The drain has a deadline, because a wait that cannot end is the bug
+being fixed; past it, the remaining connections are destroyed — otherwise
+`http.close()` hangs on the sockets the drain just gave up on — and the exit
+code is `1` rather than `0`, since that is the only channel a supervisor reads.
+A second signal exits at once: making someone wait out a deadline they cannot
+see is what teaches people to reach for `kill -9`.
+
+One counter serves the concurrency cap and the drain. They were going to be two
+counters that disagree.
+
 ## Deliberately not built in v0.1
 
 Dashboard or any UI. tree-sitter containment — `nullResolver` is

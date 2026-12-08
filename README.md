@@ -286,9 +286,16 @@ A relay sees scope names, intent summaries and decisions. It never sees file
 contents, diffs or source code — see
 [the trust model](SECURITY.md#what-a-relay-can-see-and-what-it-cannot).
 
-Running one for a team, how agents join, and a worked two-host example:
-[`docs/cross-machine.md`](docs/cross-machine.md). `avise doctor --relay <url>
---token <tok>` checks reachability, the token and clock skew, each with the fix.
+An exposed relay is bounded: request bodies, requests per minute per token,
+request duration and in-flight requests all have ceilings, it logs one line of
+JSON per request — never a token, and no intent summaries by default — serves
+Prometheus metrics at `/metrics`, and drains in-flight requests before closing
+the ledger on `SIGTERM`.
+
+Running one for a team, how agents join, the limits, and a worked two-host
+example: [`docs/cross-machine.md`](docs/cross-machine.md). `avise doctor
+--relay <url> --token <tok>` checks reachability, the token and clock skew,
+each with the fix.
 
 ## Layout
 

@@ -199,9 +199,134 @@ what you need to run one.
   header, in clear. On a trusted network that may be fine. If it is not, put a
   TLS-terminating reverse proxy in front of the relay — avise does not need to
   know it is there.
+- **Everything is bounded.** Request bodies, requests per minute per token,
+  request duration, and in-flight requests all have ceilings, so one
+  misbehaving client cannot starve the rest. See
+  [Limits and observability](#limits-and-observability) below.
 - **The port is the trust boundary.** Bind loopback unless you mean to publish
   it, and prefer a private network or a VPN over the public internet. There is
-  no rate limiting and no account system; the join token is the whole gate.
+  no account system; the join token is the whole gate.
+
+## Limits and observability
+
+The caps exist because `--host 0.0.0.0` is one word on a command line, and
+after it the process holding your team's ledger is reachable by anything that
+can route to the port. The defaults are sized for a team and will not be
+noticed by one; every one of them is a flag.
+
+| Flag | Default | What happens past it |
+| --- | --- | --- |
+| `--max-body-bytes` | 1 MiB | `413`, decided **before** the body is parsed, and before authentication |
+| `--rate-limit` | 600/min per token | `429` with `Retry-After` |
+| `--max-concurrent` | 64 in flight | `503` with `Retry-After` — load shedding |
+| `--request-timeout` | 30000 ms | `504`, and the request is ended |
+| `--drain-timeout` | 10000 ms | shutdown stops waiting and says what it abandoned |
+
+Two of those statuses are easy to confuse, and they mean different things:
+
+- **`429` is about you.** This token is asking too often. Look at your client;
+  it is usually a retry loop.
+- **`503` is about the relay.** It is saturated by everyone, or shutting down.
+  Nothing is wrong with your client.
+
+`/health` is never rate limited and is still served while the relay is at its
+concurrency limit. A health check that fails under load causes the restart that
+makes the load worse.
+
+### The request log
+
+One line of JSON per request on stdout:
+
+```json
+{"ts":"2026-12-07T18:21:04.113Z","level":"info","msg":"request","method":"POST",
+ "path":"/mcp","status":200,"outcome":"ok","agent_id":"agent_7f2a",
+ "tool":"declare_intent","verdict":"blocked","duration_ms":4.21,"conflicts":1}
+```
+
+```bash
+# the blocks, as they happen
+avise-server --http --host 0.0.0.0 | jq -c 'select(.verdict == "blocked")'
+
+# the slowest calls
+avise-server --http --host 0.0.0.0 | jq -c 'select(.duration_ms > 100)'
+```
+
+`--log-level` takes `off`, `default` or `verbose`.
+
+**What is never logged, at any level:** the token. Not the plaintext, and not
+its hash — a hash is a stable per-agent identifier that correlates every line
+an agent ever wrote, and logs get pasted into issues. `agent_id` is the
+identifier for that job and is not a secret.
+
+**What `default` withholds:** intent summaries and scope lists. Scope names are
+the coordination product and the summary is prose a developer wrote about work
+in progress; neither belongs in a log you ship to an aggregator nobody has
+audited. `verbose` adds both, for debugging your own relay.
+
+Over stdio there is no request log at any setting: stdout there is the MCP
+protocol stream, and a log line in it corrupts the stream for the client.
+
+### Metrics
+
+```bash
+curl -H "Authorization: Bearer $AVISE_TOKEN" http://relay.internal:7391/metrics
+```
+
+Prometheus text format, hand-written, no client library.
+
+```
+avise_requests_total{outcome="ok"} 1841
+avise_requests_total{outcome="rate_limited"} 3
+avise_verdicts_total{kind="clear"} 612
+avise_verdicts_total{kind="blocked"} 27
+avise_conflicts_detected_total 31
+avise_active_claims 4
+avise_requests_in_flight 1
+```
+
+`avise_verdicts_total{kind="blocked"}` is the series worth a dashboard. A team
+whose blocked count is always zero is not colliding, and avise is costing them
+a round trip for nothing. A team whose blocked count is climbing has real
+contention in a specific part of the tree, which is a conversation to have.
+
+`avise_active_claims` is read from the ledger at scrape time rather than
+tracked incrementally: leases expire on a clock, so a counter incremented on
+claim and decremented on release drifts permanently out of step the first time
+a lease lapses unreleased.
+
+Unlike `/health`, `/metrics` needs a credential — either the join token or any
+agent's own. Claim and conflict counts over time describe a team's internal
+activity, and `/health` being the only unauthenticated route is a property
+worth keeping. In a scrape config:
+
+```yaml
+scrape_configs:
+  - job_name: avise
+    bearer_token: '<join token or an agent token>'
+    static_configs:
+      - targets: ['relay.internal:7391']
+```
+
+No label carries an `agent_id`, a scope name or a path. A Prometheus label is a
+dimension per distinct value and a relay sees arbitrarily many of all three;
+that is how a metrics endpoint becomes the memory leak it was added to detect.
+Per-agent detail is in the request log.
+
+### Shutting down
+
+`SIGTERM` or `SIGINT`:
+
+1. New requests get `503` and are told the relay is shutting down.
+2. Requests already accepted run to completion — losing a `claim_scope` that
+   was already granted leaves the ledger and the agent disagreeing about who
+   holds a lease.
+3. The listener closes, then the ledger closes.
+4. If the drain has not finished within `--drain-timeout`, it stops waiting,
+   names what it abandoned on stderr, and exits `1` instead of `0`.
+
+A second signal during the drain exits immediately. The point of all of it is
+that the ledger is closed *by avise*: SQLite killed mid-transaction is how a
+WAL is left needing recovery.
 
 ## A worked two-host example
 
@@ -362,5 +487,6 @@ them is a different act that avise does not perform.
 
 - [`SECURITY.md`](../SECURITY.md) — the trust model and the threat model
 - [`docs/decisions.md`](decisions.md) — decision 22 (one clock), 23 (the relay
-  surface), 24 (fails closed while the hook fails open)
+  surface), 24 (fails closed while the hook fails open), 26 (the limits and
+  what they refuse with)
 - `avise-server --help`, `avise --help`

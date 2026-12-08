@@ -8,6 +8,8 @@ export {
   SERVER_VERSION,
   type AviseContext,
   type RelayOptions,
+  type ToolObservation,
+  type ToolObserver,
 } from './server.js';
 export {
   createBackend,
@@ -50,7 +52,45 @@ export {
   type AuthStore,
   type BearerResult,
 } from './auth.js';
-export { createRequestHandler, establishJoinToken, readBody } from './http.js';
+export {
+  createHttpSurface,
+  createRequestHandler,
+  establishJoinToken,
+  readBody,
+  type HttpSurface,
+  type HttpSurfaceOptions,
+} from './http.js';
+export {
+  DEFAULT_LIMITS,
+  RateLimiter,
+  readBodyLimited,
+  RequestGate,
+  tooLargeMessage,
+  type Admission,
+  type BodyOutcome,
+  type Limits,
+  type RateDecision,
+} from './limits.js';
+export {
+  createLogger,
+  formatRequestLog,
+  isLogLevel,
+  LOG_LEVELS,
+  stdoutSink,
+  type LogLevel,
+  type LogSink,
+  type RequestRecord,
+} from './logging.js';
+export {
+  Metrics,
+  OUTCOMES,
+  PROMETHEUS_CONTENT_TYPE,
+  VERDICT_KINDS,
+  type LedgerSnapshot,
+  type Outcome,
+  type VerdictKind,
+} from './metrics.js';
+export { createShutdown, type ShutdownDeps, type ShutdownOutcome } from './shutdown.js';
 export { exposureWarning, isExposedHost } from './bind.js';
 export { SERVER_INSTRUCTIONS, TOOL_SPECS, type ToolSpec } from './descriptions.js';
 export {
