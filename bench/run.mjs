@@ -239,7 +239,7 @@ function preflight(pins, { harness, dataset, armFilter, relayReachableAs }) {
 
 function createRunDir() {
   mkdirSync(RUNS_DIR, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').replace('Z', 'Z');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const id = `${stamp}-${randomBytes(3).toString('hex')}`;
   const dir = join(RUNS_DIR, id);
   // Exclusive by construction: mkdir without recursive throws when the

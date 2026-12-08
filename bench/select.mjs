@@ -167,7 +167,20 @@ function main() {
   };
 
   const body = `${JSON.stringify(subset, null, 2)}\n`;
-  writeFileSync(SUBSET_PATH, body);
+  // Exclusive unless --force, so the file cannot appear between the check
+  // above and this write. "Frozen" has to hold against a race as well as
+  // against a second run of this script.
+  try {
+    writeFileSync(SUBSET_PATH, body, { flag: flags.force === true ? 'w' : 'wx' });
+  } catch (err) {
+    if (err.code === 'EEXIST') {
+      refuse(
+        `${SUBSET_PATH} appeared while this was running, and a frozen subset is not overwritten`,
+        'Something else wrote it. Read that file before replacing it, then pass --force if it really must go.',
+      );
+    }
+    throw err;
+  }
   say('');
   say(`${sym.ok}wrote ${SUBSET_PATH}`);
   say(`${sym.note}subset sha256: ${sha256(body)}`);
