@@ -149,6 +149,19 @@ export type AuthOutcome =
 const PUBLIC_PATHS = new Set(['/health', '/healthz']);
 
 /**
+ * Paths that accept either credential, provided it is a real one — the same
+ * `any` exposure `backend/wire.ts` gives the clock, for the same reason: an
+ * operator holds the join token before any agent has enrolled.
+ *
+ * `/metrics` is here rather than in `PUBLIC_PATHS` deliberately. Health
+ * reveals liveness and a version number; claim and conflict counts over time
+ * describe a team's internal activity, and "health is the only unauthenticated
+ * route" is a property worth keeping as routes are added. Prometheus takes a
+ * `bearer_token` in a scrape config, so this costs one line of configuration.
+ */
+const ANY_CREDENTIAL_PATHS = new Set(['/metrics']);
+
+/**
  * Reads the tool name and claimed `agent_id` out of an MCP request body.
  *
  * Defensive by construction: any shape it does not recognise yields nulls, and
@@ -213,6 +226,13 @@ export async function checkAuth(req: AuthRequest, store: AuthStore): Promise<Aut
   const presentedHash = hashToken(bearer.token);
   const { tool, agentId: claimedAgentId } = inspectBody(req.body);
 
+  // Metrics. Either credential, and it names no agent, so there is nothing to
+  // bind — the counters are process-wide and per-agent detail is deliberately
+  // not in them (see the cardinality note in `metrics.ts`).
+  if (ANY_CREDENTIAL_PATHS.has(req.path) && req.method.toUpperCase() === 'GET') {
+    return acceptEitherCredential(store, presentedHash, req.path);
+  }
+
   // The relay RPC surface, which `RemoteBackend` drives. Every method's
   // credential is fixed by the `exposure` column of `backend/wire.ts`, so a
   // new wire method cannot be added without choosing one — and a method
@@ -248,20 +268,7 @@ export async function checkAuth(req: AuthRequest, store: AuthStore): Promise<Aut
     // "requires the join token", which sends the reader looking for the wrong
     // credential. `avise doctor` reports this message verbatim.
     if (spec.exposure === 'any') {
-      if (owner !== null) return { ok: true, agentId: owner, viaJoinToken: false };
-      const joinHash = await store.serverSecretHash(JOIN_SECRET_NAME);
-      if (joinHash !== null && hashesEqual(presentedHash, joinHash)) {
-        return { ok: true, agentId: null, viaJoinToken: true };
-      }
-      return {
-        ok: false,
-        status: 403,
-        error: 'credential rejected: unknown token',
-        hint:
-          `${relayMethod} accepts either the server join token or an agent's own token, ` +
-          'and this is neither. A relay restarted without --join-token rotates the join ' +
-          'token, which invalidates the previous one.',
-      };
+      return acceptEitherCredential(store, presentedHash, relayMethod, owner);
     }
     if (owner === null) {
       return {
@@ -351,4 +358,42 @@ async function refuseUnlessJoinToken(
     };
   }
   return null;
+}
+
+
+/**
+ * The `any` exposure: either the join token or any agent's own token, provided
+ * it is a real one.
+ *
+ * Shared by the clock method on the relay RPC surface and by `/metrics`, which
+ * need the identical rule for the identical reason — an operator has the join
+ * token before any agent enrols, and neither call names an agent.
+ *
+ * The refusal is written for this case rather than borrowed from the enrolment
+ * path: a token that is simply unknown must not be told it "requires the join
+ * token", which sends the reader looking for the wrong credential. `avise
+ * doctor` reports this message verbatim.
+ */
+async function acceptEitherCredential(
+  store: AuthStore,
+  presentedHash: string,
+  what: string,
+  /** The token's owner when the caller has already resolved it. */
+  resolved?: string | null,
+): Promise<AuthOutcome> {
+  const owner = resolved !== undefined ? resolved : await store.agentIdForTokenHash(presentedHash);
+  if (owner !== null) return { ok: true, agentId: owner, viaJoinToken: false };
+  const joinHash = await store.serverSecretHash(JOIN_SECRET_NAME);
+  if (joinHash !== null && hashesEqual(presentedHash, joinHash)) {
+    return { ok: true, agentId: null, viaJoinToken: true };
+  }
+  return {
+    ok: false,
+    status: 403,
+    error: 'credential rejected: unknown token',
+    hint:
+      `${what} accepts either the server join token or an agent's own token, ` +
+      'and this is neither. A relay restarted without --join-token rotates the join ' +
+      'token, which invalidates the previous one.',
+  };
 }
