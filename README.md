@@ -211,8 +211,25 @@ Running avise across machines: [`docs/cross-machine.md`](docs/cross-machine.md).
 
 ## Benchmark
 
-Measured against unmodified upstream CooperBench. Subset selection and raw
-results live in `bench/`. The benchmark is never vendored or modified.
+Measured against unmodified upstream CooperBench, which lives in a sibling
+directory and is never vendored or modified.
+
+The protocol is written down before any run happens — model, harness version,
+subset and how it was chosen, the arms, how avise is injected, and what counts
+as success — in [`bench/PROTOCOL.md`](bench/PROTOCOL.md). A run is one command:
+
+```bash
+npm run bench:select                      # freeze the subset, once
+npm run bench                             # four arms, one run directory
+npm run bench:gap -- bench/runs/<run-id>  # the baseline table
+```
+
+Four arms: `solo`, `coop`, `team`, `coop+avise`. `team` is CooperBench's own
+coordination layer, and it is the arm that separates *coordination helps* from
+*avise helps*. The pass criterion is the harness's own, one ledger is created
+and torn down per feature-pair, and no results file exists until a real run has
+produced one — so `bench/` currently holds the method and no numbers. The
+reasoning is [decision 26](docs/decisions.md).
 
 ## Requirements
 

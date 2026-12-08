@@ -8,3 +8,6 @@ dist/
 logs/
 __pycache__/
 .DS_Store
+
+# benchmark runs: evidence of one machine's run, not of the method
+bench/runs/
