@@ -81,6 +81,7 @@ Restart your agent, then watch it:
 ```bash
 avise status    # agents, held scopes, expiring leases, open conflicts
 avise doctor    # checks the install and says how to fix what is wrong
+avise health    # whether avise is being used, not just installed
 ```
 
 ### Two agents in two worktrees
@@ -232,6 +233,32 @@ decision — two agents want the same scope, and no amount of agent politeness
 settles whose work takes priority — so the dash queues those and offers
 `avise arbitrate` on each. That is the honest answer to "who resolves it?",
 and it is why the view is worth having rather than being a screensaver.
+
+## Is it working?
+
+`doctor` says whether avise is **installed**. Every check it makes passes on a
+repository where nobody has declared an intent in a week — which is how a tool
+like this one actually dies: not uninstalled, just unused.
+
+```bash
+avise health          # six numbers, each with its healthy range
+avise health --json   # the same report, for scripting
+```
+
+Declares per write, the override rate, active agents, leases that lapsed
+instead of being released, conflicts detected against conflicts resolved, and
+near-miss warnings issued against warnings acted on. Each line prints the
+number, the range it should sit in, and what to do when it is outside it. A
+number with nothing behind it reads `not measured`, never a flattering zero.
+
+If declares per write is near zero, the page says what that actually means:
+**`AVISE.md` is the likely bug, not the referee.** An agent that never
+declares was never told to in a way it acted on.
+
+It is local by construction — no network, no telemetry, nothing phoned home —
+and it appends nothing to the ledger it reads. The page may contain paths and
+intent summaries, so pasting it is your call and never ours:
+[`docs/health.md`](docs/health.md).
 
 ## Scopes
 

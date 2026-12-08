@@ -7,6 +7,7 @@ import { arbitrate, doctor, missionSet, missionShow, status } from './commands.j
 import { explain, guard } from './guard.js';
 import { init, renderInit } from './init.js';
 import { blame, replay, resolveSinceWindow } from './replay.js';
+import { health } from './health.js';
 import { runDash } from './dash.js';
 import { parseRelayUrl, runMcpRelay } from './mcp.js';
 import { checkRelay } from './relay-doctor.js';
@@ -26,6 +27,7 @@ Usage:
   avise blame <path> [--json]                who claimed this scope, under which intent
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise dash [--port <n>]                    a visual fleet view in the browser
+  avise health [--json]                      whether avise is working, from this ledger
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
   avise mcp --relay <url> --token <tok>      serve MCP over stdio via a relay
 
@@ -79,6 +81,16 @@ exception — arbitrating a blocked collision, which goes through "avise
 arbitrate" and is offered only for a local ledger. An agent's state is DERIVED
 from the log, because avise never sees a process: see packages/dash/README.md
 for the seven states and what each one is inferred from.
+
+"health" is the other half of "doctor". doctor says whether avise is INSTALLED —
+the ledger opens, the configs point at it, the hooks are wired — and every one
+of those checks passes on a repository where no agent has declared anything in
+a week. health says whether it is being USED, as six numbers out of this
+ledger, each with its healthy range and what to do when it is outside it. A
+number with no observations behind it reads "not measured", never a flattering
+zero. It is local by construction: no network, no telemetry, nothing phoned
+home. The maintainer sees it only if you paste it, and it may contain paths and
+intent summaries, so that is your call and never ours.
 
 "replay" and "blame" read the ledger and never write to it, so every verdict
 avise ever gave can be audited rather than trusted. When the event log has
@@ -437,6 +449,27 @@ switch (command) {
         );
       });
     }
+    break;
+  }
+
+  case 'health': {
+    // No relay mode, and refusing is the honest answer rather than a gap. The
+    // health page is six numbers about one ledger; pointed at a relay it would
+    // either report on a local file that mode is specifically not supposed to
+    // have, or report a fleet's numbers as this machine's. Neither is worth
+    // having, and "avise dash --relay" is the cross-machine view.
+    if (values.relay !== undefined) {
+      fail(
+        'health reads a local ledger, so it cannot be pointed at a relay',
+        'Run it on the machine that holds the ledger, or use `avise dash --relay <url> --token <tok>` for the fleet view.',
+      );
+    }
+    const paths = resolvePaths({ ...dbOpt });
+    emit(
+      withLedger((ledger) =>
+        health(ledger, { json: values.json === true, dbPath: paths.dbPath }),
+      ),
+    );
     break;
   }
 
