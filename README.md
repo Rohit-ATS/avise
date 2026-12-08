@@ -209,6 +209,30 @@ fragment as the whole story.
 Full contract, including what the log does **not** contain:
 [`docs/audit.md`](docs/audit.md).
 
+## Seeing it
+
+```bash
+avise dash                     # a visual fleet view, in the browser
+avise dash --port 7390
+avise dash --relay <url> --token <tok>   # the team view, across machines
+```
+
+Every agent with its state, the scopes it holds with lease countdowns, the
+collisions, and the event log scrubbable backwards. It reads the ledger through
+the same seam the tools use, so the cross-machine view is the same code with a
+different backend rather than a second feature.
+
+An agent's state is **derived** from the log, because avise never sees a
+process — it has no pipe to an agent and no way to ask whether one is alive.
+Seven states, each inferred from specific events, with the precedence between
+them written down: [`packages/dash/README.md`](packages/dash/README.md).
+
+It is read-only, with one exception. A blocked collision needs a human
+decision — two agents want the same scope, and no amount of agent politeness
+settles whose work takes priority — so the dash queues those and offers
+`avise arbitrate` on each. That is the honest answer to "who resolves it?",
+and it is why the view is worth having rather than being a screensaver.
+
 ## Scopes
 
 A scope is `kind:key=OPERATION`.
@@ -261,7 +285,8 @@ silently. `avise init --strict` seeds the usual suspects. Which to reach for:
 | `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
 | `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
-| `packages/cli` | `avise init / status / guard / replay / blame / arbitrate / doctor / mission / mcp`. |
+| `packages/cli` | `avise init / status / guard / replay / blame / arbitrate / dash / doctor / mission / mcp`. |
+| `packages/dash` | the read-only fleet view, and the activity model derived from the log. **No dependencies at all** — the view must never sit in the referee's path. |
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates, and the asymmetry between them. |
 
 Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).

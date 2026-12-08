@@ -7,6 +7,7 @@ import { arbitrate, doctor, missionSet, missionShow, status } from './commands.j
 import { explain, guard } from './guard.js';
 import { init, renderInit } from './init.js';
 import { blame, replay, resolveSinceWindow } from './replay.js';
+import { runDash } from './dash.js';
 import { parseRelayUrl, runMcpRelay } from './mcp.js';
 import { checkRelay } from './relay-doctor.js';
 
@@ -24,6 +25,7 @@ Usage:
   avise replay --conflict <id>               one conflict, end to end
   avise blame <path> [--json]                who claimed this scope, under which intent
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
+  avise dash [--port <n>]                    a visual fleet view in the browser
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
   avise mcp --relay <url> --token <tok>      serve MCP over stdio via a relay
 
@@ -31,7 +33,11 @@ Options:
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   --override    allow a write avise would refuse, and record it as an override
   --relay <url> coordinate through an "avise-server --http" relay instead of a
-                local ledger file. For "avise mcp" and "avise doctor".
+                local ledger file. For "avise mcp", "avise doctor" and
+                "avise dash".
+  --port <n>    port for "avise dash". Default: an ephemeral one, printed.
+  --host <addr> bind address for "avise dash". Default 127.0.0.1. The dash has
+                no authentication of its own; keep it on loopback.
   --token <tok> the relay's join token, printed by the relay on startup.
   -h, --help    show this
   -v, --version show the version
@@ -64,6 +70,15 @@ MCP client cannot speak the HTTP transport: it serves MCP over stdio and
 proxies every call to the relay, keeping no ledger and no cache of its own. If
 the relay cannot be reached, its tools refuse — they never report "clear",
 because a write must not be approved by a referee that was not consulted.
+
+"dash" serves the same facts as a page: every agent's derived state, its held
+scopes with lease countdowns, the collisions, and the event log scrubbable
+backwards. It reads the ledger through the same seam the tools use, so it works
+against a local ledger and against a relay unchanged. It is read-only with one
+exception — arbitrating a blocked collision, which goes through "avise
+arbitrate" and is offered only for a local ledger. An agent's state is DERIVED
+from the log, because avise never sees a process: see packages/dash/README.md
+for the seven states and what each one is inferred from.
 
 "replay" and "blame" read the ledger and never write to it, so every verdict
 avise ever gave can be audited rather than trusted. When the event log has
@@ -98,6 +113,8 @@ try {
       conflict: { type: 'string' },
       relay: { type: 'string' },
       token: { type: 'string' },
+      port: { type: 'string' },
+      host: { type: 'string' },
       constraint: { type: 'string', multiple: true },
       'non-goal': { type: 'string', multiple: true },
       author: { type: 'string' },
@@ -373,6 +390,53 @@ switch (command) {
     // Never `emit`: stdout belongs to the MCP protocol from here on, and this
     // call does not return until the agent disconnects.
     await runMcpRelay({ url: relay.url, token });
+    break;
+  }
+
+  case 'dash': {
+    let port: number | undefined;
+    if (values.port !== undefined) {
+      port = Number(values.port);
+      if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+        fail(`--port must be a port number, not ${JSON.stringify(values.port)}`, 'avise dash --port 7390');
+      }
+    }
+
+    let relay: { url: string; token: string } | undefined;
+    if (values.relay !== undefined) {
+      const parsed = parseRelayUrl(values.relay);
+      if ('error' in parsed) fail(parsed.error, parsed.hint);
+      const token = (values.token ?? '').trim();
+      if (token === '') {
+        fail(
+          'dash --relay needs --token <tok>',
+          'Without a token the relay cannot be read, so there is nothing to show. ' +
+            'The relay prints a join token on startup.',
+        );
+      }
+      relay = { url: parsed.url, token };
+    }
+
+    const running = await runDash({
+      ...dbOpt,
+      ...(relay !== undefined ? { relay } : {}),
+      ...(port !== undefined ? { port } : {}),
+      ...(values.host !== undefined ? { host: values.host } : {}),
+    });
+    process.stdout.write(`${running.banner}\n\nPress Ctrl-C to stop.\n`);
+
+    // Never `emit`: this does not return until the person stops it. Both
+    // signals are handled so the port and the ledger handle are released
+    // rather than left to the process teardown — a dash restarted in a loop
+    // during development should not accumulate either.
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      process.on(signal, () => {
+        void running.close().then(
+          () => process.exit(0),
+          () => process.exit(1),
+        );
+      });
+    }
     break;
   }
 

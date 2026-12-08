@@ -782,3 +782,121 @@ export function runToolsSuite(label: string, setup: SuiteFactory): void {
     },
   );
 }
+
+/**
+ * The audit read on the seam, held to identical behaviour by both backends.
+ *
+ * Registered separately from the tools suite because no tool calls `events` —
+ * it exists for the things that show the ledger rather than coordinate through
+ * it. It still has to be in a shared suite: a cursor that behaved one way over
+ * SQLite and another over a relay would make a cross-machine fleet view skip
+ * or repeat events, and the bug would only ever appear on the machine that
+ * does not hold the ledger.
+ */
+export function runEventsSuite(label: string, setup: SuiteFactory): void {
+  const name = (what: string): string => `[${label}] ${what}`;
+
+  test(name('events returns the log in sequence order, with monotonic sequences'), async () => {
+    const h = await setup();
+    try {
+      await agentAHolds(h.as(h.a), h.a);
+      const rows = await h.as(h.a).ledger.events();
+      assert.ok(rows.length >= 3, 'registering, declaring and claiming all append');
+
+      const seqs = rows.map((r) => r.seq);
+      assert.deepEqual(seqs, [...seqs].sort((x, y) => x - y), 'sequence order, always');
+      assert.equal(new Set(seqs).size, seqs.length, 'no sequence appears twice');
+
+      const types = rows.map((r) => r.type);
+      assert.ok(types.includes('agent.registered'));
+      assert.ok(types.includes('intent.declared'));
+      assert.ok(types.includes('claim.granted'));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test(name('events(sinceSeq) is exclusive, so a poll never repeats an event'), async () => {
+    const h = await setup();
+    try {
+      const tools = h.as(h.a);
+      await agentAHolds(tools, h.a);
+
+      const first = await tools.ledger.events();
+      const cursor = first[first.length - 1]!.seq;
+
+      // Nothing new yet: the cursor is caught up.
+      assert.deepEqual(await tools.ledger.events(cursor), []);
+
+      // Something new: exactly the new rows, and none of the old ones.
+      await tools.declareIntent({
+        agent_id: h.a,
+        summary: 'also touch the gateway',
+        scopes: ['symbol:PaymentGateway=EXTEND'],
+      });
+      const delta = await tools.ledger.events(cursor);
+      assert.ok(delta.length > 0, 'a declaration appends');
+      assert.ok(
+        delta.every((r) => r.seq > cursor),
+        'every row is strictly past the cursor',
+      );
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test(name('events payloads survive the trip intact, whichever backend answers'), async () => {
+    const h = await setup();
+    try {
+      const tools = h.as(h.a);
+      await agentAHolds(tools, h.a);
+      const rows = await tools.ledger.events();
+
+      const declared = rows.find((r) => r.type === 'intent.declared');
+      assert.ok(declared, 'the declaration is in the log');
+      const payload = declared.payload as Record<string, unknown>;
+      // The payload is JSON over the wire in the remote case. A backend that
+      // returned it as a string would compile fine and quietly break every
+      // reader, which is the whole reason this assertion is here.
+      assert.equal(typeof payload, 'object');
+      assert.equal(payload['summary'], 'add retry wrapper to payment failures');
+      assert.deepEqual(payload['scopes'], ['symbol:PaymentService=EXTEND']);
+      assert.equal(typeof declared.at, 'number');
+      assert.equal(declared.actor, h.a);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test(name('events is a read: asking twice changes nothing'), async () => {
+    const h = await setup();
+    try {
+      const tools = h.as(h.a);
+      await agentAHolds(tools, h.a);
+      const before = await tools.ledger.events();
+      await tools.ledger.events();
+      await tools.ledger.events(0);
+      const after = await tools.ledger.events();
+      // This is not pedantry. `Ledger.status`, `activeScopes` and
+      // `scopeHolders` all reap lapsed leases and append `claim.expired` on
+      // the way to their rows. If `events` were ever wired to one of those,
+      // a dash polling every two seconds would be writing to the ledger it
+      // reports on, and would draw its own writes back as history.
+      assert.deepEqual(after, before, 'reading the log must not append to it');
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test(name('a cursor the ledger has never seen reads as caught up, not as an error'), async () => {
+    const h = await setup();
+    try {
+      const tools = h.as(h.a);
+      await agentAHolds(tools, h.a);
+      // A browser tab left open against a restarted dash will ask for this.
+      assert.deepEqual(await tools.ledger.events(99_999), []);
+    } finally {
+      await h.dispose();
+    }
+  });
+}

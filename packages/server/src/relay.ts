@@ -333,6 +333,17 @@ async function dispatch(backend: LedgerBackend, method: string, args: Args): Pro
     case 'scopeHolders':
       return backend.scopeHolders(asString(args[0], 'normKey'), await backend.now());
 
+    case 'events': {
+      // A sequence, not a timestamp, and clamped rather than rejected: a tab
+      // left open against a dash whose relay has restarted will ask for a
+      // cursor the new ledger has never heard of, and the right answer is to
+      // send it the log from the start so it recovers, not an error it has to
+      // be reloaded out of.
+      const since = args[0];
+      const from = typeof since === 'number' && Number.isFinite(since) && since > 0 ? since : 0;
+      return backend.events(from);
+    }
+
     case 'recordConflict':
       return backend.recordConflict(
         asObject(args[0], 'conflict') as unknown as Conflict,

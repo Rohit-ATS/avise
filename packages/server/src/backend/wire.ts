@@ -121,6 +121,21 @@ export const WIRE_METHODS: Readonly<Record<string, WireMethod>> = Object.freeze(
   activeScopes: { exposure: 'agent', readOnly: true },
   scopeHolders: { exposure: 'agent', readOnly: true },
 
+  // --- audit reads
+  //
+  // No `actsAs` rule, and that is a decision rather than an omission. The
+  // event log names every agent by design: who declared, who claimed, who
+  // collided and who finished is the product, not a leak, and an enrolled
+  // agent can already read every held scope and every intent summary through
+  // `activeScopes` and `pendingIntentsFor`. Filtering the log per caller would
+  // also make it useless for the thing that wants it — a fleet view showing
+  // one agent its own events is not a fleet view.
+  //
+  // What it does NOT carry is worth stating: file contents, diffs and source
+  // code never reach a relay. `SECURITY.md` and the non-loopback bind warning
+  // both say so, and this method does not change it.
+  events: { exposure: 'agent', readOnly: true },
+
   // --- conflicts, decisions, mission, audit
   recordConflict: { exposure: 'agent', readOnly: false, actsAs: [{ kind: 'arg', index: 1 }] },
   decisionsFor: { exposure: 'agent', readOnly: true },
