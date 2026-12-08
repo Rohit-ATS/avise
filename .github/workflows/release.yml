@@ -42,6 +42,10 @@ jobs:
           cache: npm
           registry-url: 'https://registry.npmjs.org'
 
+      - name: Trusted publishing needs npm >= 11.5.1; Node 22 ships npm 10
+        run: npm i -g npm@latest
+      - run: npm --version
+
       - run: npm ci
       - run: npm test
 
