@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { RELAY_RPC_PREFIX, wireMethod } from './backend/wire.js';
 
 /**
  * Authentication for the avise server.
@@ -104,10 +105,17 @@ export function parseBearer(header: string | undefined | null): BearerResult {
   return { kind: 'present', token };
 }
 
-/** What `checkAuth` needs from the ledger. Narrow on purpose, so it is testable. */
+/**
+ * What `checkAuth` needs from the ledger. Narrow on purpose, so it is testable.
+ *
+ * Promise-returning because `LedgerBackend` is — see the note there. The
+ * relay's own backend is always the local one, so in practice these resolve
+ * without waiting; the signature exists so a `LedgerBackend` satisfies this
+ * interface directly rather than through an adapter.
+ */
 export interface AuthStore {
-  agentIdForTokenHash(tokenSha256: string): string | null;
-  serverSecretHash(name: string): string | null;
+  agentIdForTokenHash(tokenSha256: string): Promise<string | null>;
+  serverSecretHash(name: string): Promise<string | null>;
 }
 
 /** One HTTP request, reduced to the three things authentication depends on. */
@@ -175,7 +183,7 @@ function inspectBody(body: unknown): { tool: string | null; agentId: string | nu
  * a bad token, an unknown token, or, most importantly, a valid token being
  * used to act as somebody else.
  */
-export function checkAuth(req: AuthRequest, store: AuthStore): AuthOutcome {
+export async function checkAuth(req: AuthRequest, store: AuthStore): Promise<AuthOutcome> {
   // Health is reachable unauthenticated, for probes and for `avise doctor`.
   // It reports liveness and version only, never ledger contents.
   if (PUBLIC_PATHS.has(req.path) && req.method.toUpperCase() === 'GET') {
@@ -205,34 +213,59 @@ export function checkAuth(req: AuthRequest, store: AuthStore): AuthOutcome {
   const presentedHash = hashToken(bearer.token);
   const { tool, agentId: claimedAgentId } = inspectBody(req.body);
 
+  // The relay RPC surface, which `RemoteBackend` drives. Every method's
+  // credential is fixed by the `exposure` column of `backend/wire.ts`, so a
+  // new wire method cannot be added without choosing one — and a method
+  // marked `never` is refused here, before any handler sees it, rather than
+  // relying on the dispatcher's switch to omit it.
+  const relayMethod = req.path.startsWith(RELAY_RPC_PREFIX)
+    ? req.path.slice(RELAY_RPC_PREFIX.length)
+    : null;
+  if (relayMethod !== null) {
+    const spec = relayMethod.includes('/') ? undefined : wireMethod(relayMethod);
+    if (spec === undefined || spec.exposure === 'never') {
+      return {
+        ok: false,
+        status: 403,
+        error: `the relay does not expose ${relayMethod || '(no method)'}`,
+        hint:
+          spec?.whyNever ??
+          'See backend/wire.ts for the methods a relay serves. This is not a tool surface.',
+      };
+    }
+    if (spec.exposure === 'join') {
+      const refusal = await refuseUnlessJoinToken(store, presentedHash, relayMethod);
+      if (refusal !== null) return refusal;
+      return { ok: true, agentId: null, viaJoinToken: true };
+    }
+    const owner = await store.agentIdForTokenHash(presentedHash);
+    if (owner === null) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'credential rejected: unknown token',
+        hint:
+          `${relayMethod} needs the per-agent token register_agent returned. ` +
+          'The join token enrols and nothing more.',
+      };
+    }
+    // The identity-in-arguments check is `enforceActsAs` in relay.ts: it needs
+    // the call's arguments and sometimes a ledger read, and this function
+    // stays the credential gate.
+    return { ok: true, agentId: owner, viaJoinToken: false };
+  }
+
   // Enrolment. There is no agent yet, so the join token is the only credential
   // that can authorise this, and an agent token must NOT be accepted in its
   // place: an enrolled agent should not be able to mint further identities.
   if (tool === 'register_agent') {
-    const joinHash = store.serverSecretHash(JOIN_SECRET_NAME);
-    if (joinHash === null) {
-      return {
-        ok: false,
-        status: 403,
-        error: 'this server has no join token configured, so no agent can enrol over HTTP',
-        hint: 'Restart the server; it prints a join token on startup, or pass --join-token.',
-      };
-    }
-    if (!hashesEqual(presentedHash, joinHash)) {
-      return {
-        ok: false,
-        status: 403,
-        error: 'register_agent requires the server join token',
-        hint:
-          'The server printed a join token on startup. Send it as ' +
-          '"Authorization: Bearer <join-token>" on register_agent only.',
-      };
-    }
+    const refusal = await refuseUnlessJoinToken(store, presentedHash, 'register_agent');
+    if (refusal !== null) return refusal;
     return { ok: true, agentId: null, viaJoinToken: true };
   }
 
   // Everything else needs a per-agent token that resolves to a real agent.
-  const resolved = store.agentIdForTokenHash(presentedHash);
+  const resolved = await store.agentIdForTokenHash(presentedHash);
   if (resolved === null) {
     return {
       ok: false,
@@ -257,4 +290,41 @@ export function checkAuth(req: AuthRequest, store: AuthStore): AuthOutcome {
   }
 
   return { ok: true, agentId: resolved, viaJoinToken: false };
+}
+
+
+/**
+ * The join-token check, shared by `register_agent` over MCP and by the
+ * enrolment methods of the relay RPC surface.
+ *
+ * Returns null when the presented hash is the join token's, or the refusal to
+ * send. An agent token is NOT accepted in its place: an enrolled agent must
+ * not be able to mint further identities, and that is the one rule both
+ * enrolment paths have to share rather than each implement.
+ */
+async function refuseUnlessJoinToken(
+  store: AuthStore,
+  presentedHash: string,
+  what: string,
+): Promise<Extract<AuthOutcome, { ok: false }> | null> {
+  const joinHash = await store.serverSecretHash(JOIN_SECRET_NAME);
+  if (joinHash === null) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'this server has no join token configured, so no agent can enrol over HTTP',
+      hint: 'Restart the server; it prints a join token on startup, or pass --join-token.',
+    };
+  }
+  if (!hashesEqual(presentedHash, joinHash)) {
+    return {
+      ok: false,
+      status: 403,
+      error: `${what} requires the server join token`,
+      hint:
+        'The server printed a join token on startup. Send it as ' +
+        '"Authorization: Bearer <join-token>" for enrolment only.',
+    };
+  }
+  return null;
 }

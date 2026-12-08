@@ -13,6 +13,10 @@ Usage:
   avise-server --http [--port 7391]     run over HTTP, for team mode
   avise-server --help
 
+An --http server is also a relay. Agents whose MCP client cannot speak the
+HTTP transport reach it with \`avise mcp --relay <url> --token <tok>\`, which
+proxies stdio to this server and keeps no ledger and no cache of its own.
+
 Options:
   --db <path>    ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   --http         serve over HTTP instead of stdio
@@ -66,7 +70,7 @@ async function runHttp(): Promise<void> {
 
   // Establish the join token before the socket opens, so there is no window in
   // which the server is listening and anyone can enrol.
-  const joinToken = establishJoinToken(
+  const joinToken = await establishJoinToken(
     ctx,
     values['join-token'] !== undefined ? values['join-token'] : undefined,
   );
@@ -86,13 +90,16 @@ async function runHttp(): Promise<void> {
       '  An agent registers with: Authorization: Bearer <join token>' + '\n' +
       '  register_agent then returns the token for that agent, used on' + '\n' +
       '  every later call. Only hashes are stored; this value is not recoverable.' + '\n' +
+      '\n' +
+      '  An agent whose MCP client cannot speak the HTTP transport reaches this' + '\n' +
+      '  server through the relay client, which keeps no ledger of its own:' + '\n' +
+      `    avise mcp --relay http://${values.host}:${port} --token ${joinToken}` + '\n' +
       '\n',
   );
 
   const shutdown = (): void => {
     http.close(() => {
-      ctx.backend.close();
-      process.exit(0);
+      void ctx.backend.close().finally(() => process.exit(0));
     });
   };
   process.on('SIGINT', shutdown);
@@ -122,10 +129,10 @@ async function runStdio(): Promise<void> {
   );
 
   const shutdown = (): void => {
-    void server.close().finally(() => {
-      ctx.backend.close();
-      process.exit(0);
-    });
+    void server
+      .close()
+      .finally(() => ctx.backend.close())
+      .finally(() => process.exit(0));
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

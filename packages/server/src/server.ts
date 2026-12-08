@@ -1,10 +1,16 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import { createBackend } from './backend/index.js';
+import {
+  RelayError,
+  RelayMethodUnavailableError,
+  RelayUnreachableError,
+} from './backend/remote.js';
 import type { BackendConfig, LedgerBackend } from './backend/types.js';
 import { SERVER_INSTRUCTIONS, TOOL_SPECS } from './descriptions.js';
 import { ensureDbDir, resolvePaths, type ResolvedPaths } from './paths.js';
@@ -22,28 +28,50 @@ export interface AviseContext {
   paths: ResolvedPaths;
 }
 
+/** A relay to coordinate through, instead of a local ledger file. */
+export interface RelayOptions {
+  /** The relay's base URL, from `--relay`. */
+  url: string;
+  /** The relay's join token, from `--token`. */
+  token: string;
+}
+
 /**
  * Chooses the backend for these options. `--db <path>` — and the `$AVISE_DB`
  * and git-root fallbacks that `resolvePaths` applies to it — select the local
- * SQLite ledger. Cross-machine team mode will add a kind here; nothing else in
- * the server has to know.
+ * SQLite ledger. `--relay <url> --token <tok>` selects the relay, and nothing
+ * else in the server has to know which it got.
  */
-export function backendConfigFor(paths: ResolvedPaths): BackendConfig {
+export function backendConfigFor(paths: ResolvedPaths, relay?: RelayOptions): BackendConfig {
+  if (relay !== undefined) return { kind: 'remote', url: relay.url, token: relay.token };
   return { kind: 'local', dbPath: paths.dbPath };
 }
 
-/** Opens the backend and loads policy, creating `.avise/` if it is missing. */
-export function createContext(opts: { db?: string; cwd?: string } = {}): AviseContext {
+/**
+ * Opens the backend and loads policy, creating `.avise/` if it is missing.
+ *
+ * With `relay` set, no ledger file is opened or created: this process holds no
+ * ledger at all, and the relay is the only record. Policy is still read
+ * locally, because the lease length and `on_block` posture a team agrees on
+ * are a repository's business and the relay has no view of its working copy.
+ */
+export function createContext(
+  opts: { db?: string; cwd?: string; relay?: RelayOptions } = {},
+): AviseContext {
   const paths = resolvePaths(opts);
-  ensureDbDir(paths.dbPath);
   const policy = loadPolicy(paths.aviseDir);
-  const backend = createBackend(backendConfigFor(paths));
+  if (opts.relay === undefined) ensureDbDir(paths.dbPath);
+  const backend = createBackend(backendConfigFor(paths, opts.relay));
   return { backend, tools: new AviseTools(backend, policy), policy, paths };
 }
 
 type Args = Record<string, unknown>;
 
-function dispatch(tools: AviseTools, name: string, args: Args): ToolResult<unknown> {
+async function dispatch(
+  tools: AviseTools,
+  name: string,
+  args: Args,
+): Promise<ToolResult<unknown>> {
   switch (name) {
     case 'register_agent':
       return tools.registerAgent(args as never);
@@ -76,9 +104,13 @@ function dispatch(tools: AviseTools, name: string, args: Args): ToolResult<unkno
  * A refusal is still a successful call with `isError: true` and a legible
  * body: an agent that gets an opaque protocol error cannot resolve a conflict.
  */
-export function callTool(tools: AviseTools, name: string, args: Args = {}): CallToolResult {
+export async function callTool(
+  tools: AviseTools,
+  name: string,
+  args: Args = {},
+): Promise<CallToolResult> {
   try {
-    const result = dispatch(tools, name, args ?? {});
+    const result = await dispatch(tools, name, args ?? {});
     return {
       content: [{ type: 'text', text: result.text }],
       structuredContent: { result: result.data } as Record<string, unknown>,
@@ -91,6 +123,53 @@ export function callTool(tools: AviseTools, name: string, args: Args = {}): Call
         isError: true,
       };
     }
+
+    // An unreachable relay. This branch exists because the obvious thing to
+    // do here is the catastrophic one: "no conflicts were found" is literally
+    // true when the referee was never asked, and returning `clear` would tell
+    // the agent it had been checked. It had not. So this says so, names the
+    // relay, and refuses — never a verdict, never an empty conflict list.
+    //
+    // Note the asymmetry with the pre-commit hook in `packages/hooks`, which
+    // correctly fails OPEN. The two gates sit at different points in time. A
+    // commit must not be blocked by a broken referee: the work already exists,
+    // and the cost of a false block is a developer locked out of their own
+    // repository. A write must not be approved by one: the work does not exist
+    // yet, and the cost of a false pass is a silent overwrite of another
+    // agent's changes that nobody will ever attribute to avise.
+    if (err instanceof RelayUnreachableError) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `UNAVAILABLE  ${err.message}
+
+  ${err.hint}`,
+          },
+        ],
+        structuredContent: {
+          error: err.message,
+          hint: err.hint,
+          relay_url: err.url,
+          coordination: 'unavailable',
+        } as Record<string, unknown>,
+        isError: true,
+      };
+    }
+
+    // The relay answered, and said no. Its text is reproduced as it arrived:
+    // it has already rendered any conflict with the one formatter, and a
+    // second rendering here would drift from the golden tests.
+    if (err instanceof RelayError || err instanceof RelayMethodUnavailableError) {
+      return {
+        content: [{ type: 'text', text: `ERROR  ${err.message}
+
+  ${err.hint}` }],
+        structuredContent: { error: err.message, hint: err.hint } as Record<string, unknown>,
+        isError: true,
+      };
+    }
+
     const message = err instanceof Error ? err.message : String(err);
     return {
       content: [
@@ -131,9 +210,27 @@ export function createServer(ctx: AviseContext): Server {
     })),
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, (request) =>
+  server.setRequestHandler(CallToolRequestSchema, async (request) =>
     callTool(ctx.tools, request.params.name, (request.params.arguments ?? {}) as Args),
   );
 
+  return server;
+}
+
+/**
+ * Builds the MCP server and attaches the stdio transport.
+ *
+ * Factored out of `bin.ts` so that `avise mcp` can serve the same server over
+ * the same transport without `packages/cli` taking on the MCP SDK itself, and
+ * so there is one place where stdio is wired rather than two that can drift.
+ *
+ * stdio carries no credential, by decision rather than omission: the server is
+ * a child process of the one agent driving it, speaking down a pipe no other
+ * process can address, so the OS process boundary IS the credential. See
+ * `STDIO_TRUST_NOTE` in `auth.ts`.
+ */
+export async function serveStdio(ctx: AviseContext): Promise<Server> {
+  const server = createServer(ctx);
+  await server.connect(new StdioServerTransport());
   return server;
 }

@@ -10,7 +10,7 @@
  * that is the point.
  */
 import { openLedger, type Ledger } from '@avise/ledger';
-import { AviseTools, DEFAULT_POLICY, type Policy } from '@avise/server';
+import { AviseTools, DEFAULT_POLICY, LocalBackend, type Policy } from '@avise/server';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,7 +35,7 @@ function harness(): Harness {
   return {
     dir,
     ledger,
-    tools: new AviseTools(ledger, policy()),
+    tools: new AviseTools(new LocalBackend(ledger), policy()),
     dispose: () => {
       ledger.close();
       rmSync(dir, { recursive: true, force: true });
@@ -43,22 +43,22 @@ function harness(): Harness {
   };
 }
 
-test('two agents racing for one symbol: the destructive plan is blocked pre-write', () => {
+test('two agents racing for one symbol: the destructive plan is blocked pre-write', async () => {
   const h = harness();
   try {
     // 2. Register both agents.
-    const agentA = h.tools.registerAgent({ name: 'agent_a', model: 'claude-opus-5' }).data.agent_id;
-    const agentB = h.tools.registerAgent({ name: 'agent_b', model: 'claude-opus-5' }).data.agent_id;
+    const agentA = (await h.tools.registerAgent({ name: 'agent_a', model: 'claude-opus-5' })).data.agent_id;
+    const agentB = (await h.tools.registerAgent({ name: 'agent_b', model: 'claude-opus-5' })).data.agent_id;
 
     // 3. agent_a declares an EXTEND and claims it.
-    const declareA = h.tools.declareIntent({
+    const declareA = await h.tools.declareIntent({
       agent_id: agentA,
       summary: 'add retry wrapper to payment failures',
       scopes: ['symbol:PaymentService=EXTEND'],
     });
     assert.equal(declareA.data.verdict, 'clear', 'nothing is held yet');
 
-    const claimA = h.tools.claimScope({
+    const claimA = await h.tools.claimScope({
       agent_id: agentA,
       intent_id: declareA.data.intent_id,
       scopes: ['symbol:PaymentService=EXTEND'],
@@ -67,7 +67,7 @@ test('two agents racing for one symbol: the destructive plan is blocked pre-writ
     assert.deepEqual(claimA.data.claimed, ['symbol:PaymentService=EXTEND']);
 
     // 4. agent_b declares a REPLACE over the same symbol.
-    const declareB = h.tools.declareIntent({
+    const declareB = await h.tools.declareIntent({
       agent_id: agentB,
       summary: 'rewrite PaymentService from scratch',
       scopes: ['symbol:PaymentService=REPLACE'],
@@ -96,7 +96,7 @@ test('two agents racing for one symbol: the destructive plan is blocked pre-writ
     assert.match(declareB.data.next_step, /Do NOT write/);
 
     // agent_b cannot take the lease either, so a careless write has no cover.
-    const claimB = h.tools.claimScope({
+    const claimB = await h.tools.claimScope({
       agent_id: agentB,
       intent_id: declareB.data.intent_id,
       scopes: ['symbol:PaymentService=REPLACE'],
@@ -132,7 +132,7 @@ test('two agents racing for one symbol: the destructive plan is blocked pre-writ
     assert.ok(h.ledger.events().some((e) => e.type === 'claim.expired'));
 
     // agent_b re-declares.
-    const redeclare = h.tools.declareIntent({
+    const redeclare = await h.tools.declareIntent({
       agent_id: agentB,
       summary: 'rewrite PaymentService from scratch',
       scopes: ['symbol:PaymentService=REPLACE'],
@@ -148,7 +148,7 @@ test('two agents racing for one symbol: the destructive plan is blocked pre-writ
     assert.match(redeclare.text, /lease has already expired/);
 
     // And agent_b can now actually proceed: no deadlock.
-    const claimAfter = h.tools.claimScope({
+    const claimAfter = await h.tools.claimScope({
       agent_id: agentB,
       intent_id: redeclare.data.intent_id,
       scopes: ['symbol:PaymentService=REPLACE'],
@@ -159,15 +159,15 @@ test('two agents racing for one symbol: the destructive plan is blocked pre-writ
   }
 });
 
-test('the whole exchange involves no network, no model call and no API key', () => {
+test('the whole exchange involves no network, no model call and no API key', async () => {
   // Proven structurally: the referee is a lookup table over six operations.
   // If an LLM call ever creeps in, this import list is where it shows up.
   const h = harness();
   try {
-    const agent = h.tools.registerAgent({ name: 'solo' }).data.agent_id;
+    const agent = (await h.tools.registerAgent({ name: 'solo' })).data.agent_id;
     const started = Date.now();
     for (let i = 0; i < 200; i += 1) {
-      h.tools.checkConflicts({ agent_id: agent, scopes: [`file:src/f${i}.ts=MODIFY`] });
+      await h.tools.checkConflicts({ agent_id: agent, scopes: [`file:src/f${i}.ts=MODIFY`] });
     }
     const elapsed = Date.now() - started;
     assert.ok(elapsed < 5_000, `200 verdicts took ${elapsed}ms; a referee must be free and fast`);
@@ -176,31 +176,31 @@ test('the whole exchange involves no network, no model call and no API key', () 
   }
 });
 
-test('agent_a and agent_b in separate worktrees, pointed at one ledger, still collide', () => {
+test('agent_a and agent_b in separate worktrees, pointed at one ledger, still collide', async () => {
   // Two Ledger instances over the same file, as two worktrees would be.
   const dir = mkdtempSync(join(tmpdir(), 'avise-worktrees-'));
   const dbPath = join(dir, 'ledger.db');
   const ledgerA = openLedger(dbPath);
   const ledgerB = openLedger(dbPath);
   try {
-    const toolsA = new AviseTools(ledgerA, policy());
-    const toolsB = new AviseTools(ledgerB, policy());
+    const toolsA = new AviseTools(new LocalBackend(ledgerA), policy());
+    const toolsB = new AviseTools(new LocalBackend(ledgerB), policy());
 
-    const agentA = toolsA.registerAgent({
+    const agentA = (await toolsA.registerAgent({
       name: 'agent_a',
       worktree_path: join(dir, 'wt-a'),
-    }).data.agent_id;
-    const agentB = toolsB.registerAgent({
+    })).data.agent_id;
+    const agentB = (await toolsB.registerAgent({
       name: 'agent_b',
       worktree_path: join(dir, 'wt-b'),
-    }).data.agent_id;
+    })).data.agent_id;
 
-    const declareA = toolsA.declareIntent({
+    const declareA = await toolsA.declareIntent({
       agent_id: agentA,
       summary: 'add retry wrapper to payment failures',
       scopes: ['symbol:PaymentService=EXTEND'],
     });
-    toolsA.claimScope({
+    await toolsA.claimScope({
       agent_id: agentA,
       intent_id: declareA.data.intent_id,
       scopes: ['symbol:PaymentService=EXTEND'],
@@ -208,7 +208,7 @@ test('agent_a and agent_b in separate worktrees, pointed at one ledger, still co
 
     // agent_b, in a different worktree and on a different connection, is still
     // stopped — which is the entire reason avise exists.
-    const declareB = toolsB.declareIntent({
+    const declareB = await toolsB.declareIntent({
       agent_id: agentB,
       summary: 'rewrite PaymentService from scratch',
       scopes: ['symbol:PaymentService=REPLACE'],

@@ -12,7 +12,6 @@ import {
   type Scope,
   type Verdict,
 } from '@avise/core';
-import { hashToken, newToken } from './auth.js';
 import type { LedgerBackend } from './backend/types.js';
 import { DEFAULT_POLICY, type Policy } from './policy.js';
 
@@ -246,8 +245,9 @@ function join(...blocks: Array<string | undefined>): string {
  */
 export class AviseTools {
   /**
-   * The ledger, reached only through the backend seam. A `Ledger` satisfies
-   * `LedgerBackend` structurally, so passing one directly still works.
+   * The ledger, reached only through the backend seam — `LocalBackend` over
+   * SQLite, or `RemoteBackend` over a relay. Nothing in this class knows
+   * which, which is what lets one test suite hold both to the same verdicts.
    */
   readonly ledger: LedgerBackend;
   readonly policy: Policy;
@@ -260,15 +260,15 @@ export class AviseTools {
     this.policy = policy;
   }
 
-  #requireAgent(agentId: string): { id: string; name: string } {
-    const agent = this.ledger.getAgent(agentId);
+  async #requireAgent(agentId: string): Promise<{ id: string; name: string }> {
+    const agent = await this.ledger.getAgent(agentId);
     if (!agent) {
       throw new ToolError(
         `no agent registered with id ${agentId}`,
         'Call register_agent first and use the agent_id it returns for every later call in this session.',
       );
     }
-    this.ledger.touchAgent(agentId);
+    await this.ledger.touchAgent(agentId);
     return { id: agent.id, name: agent.name };
   }
 
@@ -281,11 +281,11 @@ export class AviseTools {
 
   // -------------------------------------------------------- register_agent
 
-  registerAgent(input: {
+  async registerAgent(input: {
     name: string;
     model?: string;
     worktree_path?: string;
-  }): ToolResult<RegisterAgentResult> {
+  }): Promise<ToolResult<RegisterAgentResult>> {
     const name = (input.name ?? '').trim();
     if (name === '') {
       throw new ToolError(
@@ -293,18 +293,20 @@ export class AviseTools {
         'Pass a short stable name other agents will see in conflict messages, such as "agent_a" or "refactor-payments".',
       );
     }
-    const agent = this.ledger.registerAgent({
+    const agent = await this.ledger.registerAgent({
       name,
       ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.worktree_path !== undefined ? { worktreePath: input.worktree_path } : {}),
     });
 
-    // Issue the bearer credential. The plaintext exists only in this scope
-    // and in the response; the ledger receives the hash and nothing else.
-    const token = newToken();
-    this.ledger.setAgentTokenHash(agent.id, hashToken(token));
+    // Issue the bearer credential. Generation lives behind the seam because
+    // the two backends must do it in different places: locally, here in this
+    // process; against a relay, on the relay, which hashes and stores it and
+    // returns the plaintext once. Either way the plaintext exists only in this
+    // scope and in the response, and only a hash is persisted.
+    const token = await this.ledger.issueAgentToken(agent.id);
 
-    const mission = toMissionPayload(this.ledger.getMission());
+    const mission = toMissionPayload(await this.ledger.getMission());
     return {
       data: { agent_id: agent.id, name: agent.name, token },
       text: join(
@@ -321,13 +323,13 @@ export class AviseTools {
 
   // -------------------------------------------------------- declare_intent
 
-  declareIntent(input: {
+  async declareIntent(input: {
     agent_id: string;
     task?: string;
     summary: string;
     scopes: string[];
-  }): ToolResult<DeclareIntentResult> {
-    const agent = this.#requireAgent(input.agent_id);
+  }): Promise<ToolResult<DeclareIntentResult>> {
+    const agent = await this.#requireAgent(input.agent_id);
     const summary = (input.summary ?? '').trim();
     if (summary === '') {
       throw new ToolError(
@@ -343,8 +345,8 @@ export class AviseTools {
     }
 
     const { scopes, invalid } = parseScopes(input.scopes);
-    const now = Date.now();
-    const existing = this.ledger.activeScopes({ now });
+    const now = await this.ledger.now();
+    const existing = await this.ledger.activeScopes({ now });
     const result = evaluate(scopes, existing, {
       now,
       selfAgentId: agent.id,
@@ -356,7 +358,7 @@ export class AviseTools {
 
     // A blocked intent is still recorded: the collision belongs in the ledger
     // and the event log even though no claim was granted.
-    const intent = this.ledger.createIntent({
+    const intent = await this.ledger.createIntent({
       agentId: agent.id,
       ...(input.task !== undefined ? { task: input.task } : {}),
       summary,
@@ -365,14 +367,14 @@ export class AviseTools {
     });
 
     for (const conflict of result.conflicts) {
-      this.ledger.recordConflict(conflict, agent.id, intent.id);
+      await this.ledger.recordConflict(conflict, agent.id, intent.id);
     }
 
     const conflicts = result.conflicts.map((c) => toConflictPayload(c, now));
-    const decisions = this.ledger
-      .decisionsFor(scopes.map((s) => s.normKey))
-      .map(toDecisionPayload);
-    const mission = toMissionPayload(this.ledger.getMission());
+    const decisions = (await this.ledger.decisionsFor(scopes.map((s) => s.normKey))).map(
+      toDecisionPayload,
+    );
+    const mission = toMissionPayload(await this.ledger.getMission());
 
     const nextStep =
       verdict === 'blocked'
@@ -414,14 +416,14 @@ export class AviseTools {
 
   // ------------------------------------------------------------ claim_scope
 
-  claimScope(input: {
+  async claimScope(input: {
     agent_id: string;
     intent_id: string;
     scopes: string[];
     lease_seconds?: number;
-  }): ToolResult<ClaimScopeResult> {
-    const agent = this.#requireAgent(input.agent_id);
-    const intent = this.ledger.getIntent(input.intent_id);
+  }): Promise<ToolResult<ClaimScopeResult>> {
+    const agent = await this.#requireAgent(input.agent_id);
+    const intent = await this.ledger.getIntent(input.intent_id);
     if (!intent) {
       throw new ToolError(
         `no intent with id ${input.intent_id}`,
@@ -450,7 +452,7 @@ export class AviseTools {
     }
 
     const leaseSeconds = input.lease_seconds ?? this.policy.leaseSeconds;
-    const granted = this.ledger.grantClaims({
+    const granted = await this.ledger.grantClaims({
       agentId: agent.id,
       intentId: intent.id,
       scopes,
@@ -464,7 +466,7 @@ export class AviseTools {
       expires_at: d.expiresAt,
     }));
     const expiresAt = granted.claimed[0]?.expiresAt ?? null;
-    const now = Date.now();
+    const now = await this.ledger.now();
 
     const blocks: string[] = [];
     if (claimed.length > 0) {
@@ -515,10 +517,10 @@ export class AviseTools {
     }
   }
 
-  queryScope(input: { scope: string }): ToolResult<QueryScopeResult> {
+  async queryScope(input: { scope: string }): Promise<ToolResult<QueryScopeResult>> {
     const { normKey } = this.#scopeKeyOf(input.scope);
-    const now = Date.now();
-    const holderRows = this.ledger.scopeHolders(normKey, now);
+    const now = await this.ledger.now();
+    const holderRows = await this.ledger.scopeHolders(normKey, now);
     const holders = holderRows.map((h: HeldScope) => ({
       agent: h.agentName ?? h.agentId,
       agent_id: h.agentId,
@@ -530,19 +532,21 @@ export class AviseTools {
       expires_at: h.expiresAt,
     }));
 
-    const pending = this.ledger.pendingIntentsFor(normKey).map((i) => {
-      const agent = this.ledger.getAgent(i.agentId);
-      return {
+    const pendingRows = await this.ledger.pendingIntentsFor(normKey);
+    const pending = [];
+    for (const i of pendingRows) {
+      const agent = await this.ledger.getAgent(i.agentId);
+      pending.push({
         intent_id: i.id,
         agent: agent?.name ?? i.agentId,
         agent_id: i.agentId,
         summary: i.summary,
         status: i.status,
         operations: i.scopes.filter((s) => s.normKey === normKey).map((s) => s.operation),
-      };
-    });
+      });
+    }
 
-    const decisions = this.ledger.decisionsFor([normKey]).map(toDecisionPayload);
+    const decisions = (await this.ledger.decisionsFor([normKey])).map(toDecisionPayload);
 
     const blocks: string[] = [`SCOPE  ${normKey}`];
     if (holders.length === 0) {
@@ -580,7 +584,10 @@ export class AviseTools {
   // -------------------------------------------------------- check_conflicts
 
   /** Dry run. Writes nothing beyond reaping lapsed leases. */
-  checkConflicts(input: { agent_id: string; scopes: string[] }): ToolResult<CheckConflictsResult> {
+  async checkConflicts(input: {
+    agent_id: string;
+    scopes: string[];
+  }): Promise<ToolResult<CheckConflictsResult>> {
     const agentId = (input.agent_id ?? '').trim();
     if (agentId === '') {
       throw new ToolError(
@@ -596,8 +603,8 @@ export class AviseTools {
     }
 
     const { scopes, invalid } = parseScopes(input.scopes);
-    const now = Date.now();
-    const result = evaluate(scopes, this.ledger.activeScopes({ now }), {
+    const now = await this.ledger.now();
+    const result = evaluate(scopes, await this.ledger.activeScopes({ now }), {
       now,
       selfAgentId: agentId,
       overrides: this.policy.overrides,
@@ -630,14 +637,14 @@ export class AviseTools {
 
   // ------------------------------------------------------------ announce_done
 
-  announceDone(input: {
+  async announceDone(input: {
     agent_id: string;
     intent_id: string;
     changeset_summary: string;
     decisions?: Array<{ title: string; body: string; scope_keys?: string[] }>;
-  }): ToolResult<AnnounceDoneResult> {
-    const agent = this.#requireAgent(input.agent_id);
-    const intent = this.ledger.getIntent(input.intent_id);
+  }): Promise<ToolResult<AnnounceDoneResult>> {
+    const agent = await this.#requireAgent(input.agent_id);
+    const intent = await this.ledger.getIntent(input.intent_id);
     if (!intent) {
       throw new ToolError(
         `no intent with id ${input.intent_id}`,
@@ -655,20 +662,20 @@ export class AviseTools {
 
     // Work out who to notify *before* releasing, while the overlap is visible.
     const notify = new Set<string>();
-    for (const held of this.ledger.activeScopes({ excludeAgentId: agent.id })) {
+    for (const held of await this.ledger.activeScopes({ excludeAgentId: agent.id })) {
       if (normKeys.includes(held.scope.normKey)) notify.add(held.agentName ?? held.agentId);
     }
     for (const key of normKeys) {
-      for (const pending of this.ledger.pendingIntentsFor(key)) {
+      for (const pending of await this.ledger.pendingIntentsFor(key)) {
         if (pending.agentId === agent.id) continue;
-        const other = this.ledger.getAgent(pending.agentId);
+        const other = await this.ledger.getAgent(pending.agentId);
         notify.add(other?.name ?? pending.agentId);
       }
     }
 
-    const released = this.ledger.releaseClaims(intent.id);
-    this.ledger.setIntentStatus(intent.id, 'done');
-    this.ledger.appendEvent(agent.id, 'intent.done', {
+    const released = await this.ledger.releaseClaims(intent.id);
+    await this.ledger.setIntentStatus(intent.id, 'done');
+    await this.ledger.appendEvent(agent.id, 'intent.done', {
       intentId: intent.id,
       changesetSummary: input.changeset_summary ?? '',
       released,
@@ -678,7 +685,7 @@ export class AviseTools {
     for (const d of input.decisions ?? []) {
       const title = (d.title ?? '').trim();
       if (title === '') continue;
-      const decision = this.ledger.addDecision({
+      const decision = await this.ledger.addDecision({
         title,
         body: d.body ?? '',
         scopeKeys: d.scope_keys ?? normKeys,
@@ -712,12 +719,12 @@ export class AviseTools {
 
   // ---------------------------------------------------------------- mission
 
-  setMission(input: {
+  async setMission(input: {
     goal: string;
     constraints?: string[];
     non_goals?: string[];
     author?: string;
-  }): ToolResult<SetMissionResult> {
+  }): Promise<ToolResult<SetMissionResult>> {
     const goal = (input.goal ?? '').trim();
     if (goal === '') {
       throw new ToolError(
@@ -725,15 +732,15 @@ export class AviseTools {
         'State in one or two sentences why this work exists. Agents read it before forming a plan.',
       );
     }
-    const previous = this.ledger.getMission();
-    const decision = this.ledger.setMission({
+    const previous = await this.ledger.getMission();
+    const decision = await this.ledger.setMission({
       goal,
       constraints: input.constraints ?? [],
       nonGoals: input.non_goals ?? [],
       author: input.author ?? 'human',
     });
 
-    const mission = toMissionPayload(this.ledger.getMission());
+    const mission = toMissionPayload(await this.ledger.getMission());
     return {
       data: {
         mission_id: decision.id,
@@ -747,8 +754,8 @@ export class AviseTools {
     };
   }
 
-  getMission(): ToolResult<MissionPayload | null> {
-    const mission = toMissionPayload(this.ledger.getMission());
+  async getMission(): Promise<ToolResult<MissionPayload | null>> {
+    const mission = toMissionPayload(await this.ledger.getMission());
     return { data: mission, text: renderMission(mission) };
   }
 }

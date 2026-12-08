@@ -1,5 +1,5 @@
 import { openLedger, type Ledger } from '@avise/ledger';
-import { AviseTools, DEFAULT_POLICY, type Policy } from '@avise/server';
+import { AviseTools, DEFAULT_POLICY, LocalBackend, type Policy } from '@avise/server';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -242,34 +242,34 @@ test('init writes a TOML block for Codex without rewriting the rest of the file'
 
 // ------------------------------------------------------------------- status
 
-test('status shows the mission, held scopes and open conflicts', () => {
+test('status shows the mission, held scopes and open conflicts', async () => {
   const r = repo();
   try {
     init({ cwd: r.dir, home: join(r.dir, 'no-home') });
     const ledger = ledgerIn(r.dir);
-    const tools = new AviseTools(ledger, policy());
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
 
-    tools.setMission({
+    await tools.setMission({
       goal: 'Cut payment failure rate below 1% this quarter.',
       constraints: ['must stay backward compatible with the v1 API'],
       non_goals: ['changing the auth system this sprint'],
       author: 'human',
     });
 
-    const a = tools.registerAgent({ name: 'agent_a' }).data.agent_id;
-    const b = tools.registerAgent({ name: 'agent_b' }).data.agent_id;
-    const intentA = tools.declareIntent({
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const b = (await tools.registerAgent({ name: 'agent_b' })).data.agent_id;
+    const intentA = await tools.declareIntent({
       agent_id: a,
       summary: 'add retry wrapper to payment failures',
       scopes: ['symbol:PaymentService=EXTEND'],
     });
-    tools.claimScope({
+    await tools.claimScope({
       agent_id: a,
       intent_id: intentA.data.intent_id,
       scopes: ['symbol:PaymentService=EXTEND'],
       lease_seconds: 1800,
     });
-    tools.declareIntent({
+    await tools.declareIntent({
       agent_id: b,
       summary: 'rewrite PaymentService',
       scopes: ['symbol:PaymentService=REPLACE'],
@@ -314,19 +314,19 @@ test('status on an empty ledger says so rather than printing an empty table', ()
 
 // -------------------------------------------------------------------- guard
 
-test('guard exits 0 for a file the agent holds, and 1 for one it does not', () => {
+test('guard exits 0 for a file the agent holds, and 1 for one it does not', async () => {
   const r = repo();
   try {
     init({ cwd: r.dir, home: join(r.dir, 'no-home') });
     const ledger = ledgerIn(r.dir);
-    const tools = new AviseTools(ledger, policy());
-    const a = tools.registerAgent({ name: 'agent_a' }).data.agent_id;
-    const intent = tools.declareIntent({
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const intent = await tools.declareIntent({
       agent_id: a,
       summary: 'edit the payment entry point',
       scopes: ['file:src/pay.ts=MODIFY'],
     });
-    tools.claimScope({
+    await tools.claimScope({
       agent_id: a,
       intent_id: intent.data.intent_id,
       scopes: ['file:src/pay.ts=MODIFY'],
@@ -357,20 +357,20 @@ test('guard exits 0 for a file the agent holds, and 1 for one it does not', () =
   }
 });
 
-test('guard names the other agent when someone else holds the file', () => {
+test('guard names the other agent when someone else holds the file', async () => {
   const r = repo();
   try {
     init({ cwd: r.dir, home: join(r.dir, 'no-home') });
     const ledger = ledgerIn(r.dir);
-    const tools = new AviseTools(ledger, policy());
-    const a = tools.registerAgent({ name: 'agent_a' }).data.agent_id;
-    const b = tools.registerAgent({ name: 'agent_b' }).data.agent_id;
-    const intent = tools.declareIntent({
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const b = (await tools.registerAgent({ name: 'agent_b' })).data.agent_id;
+    const intent = await tools.declareIntent({
       agent_id: a,
       summary: 'add retry wrapper to payment failures',
       scopes: ['file:src/pay.ts=MODIFY'],
     });
-    tools.claimScope({
+    await tools.claimScope({
       agent_id: a,
       intent_id: intent.data.intent_id,
       scopes: ['file:src/pay.ts=MODIFY'],
@@ -397,19 +397,19 @@ test('guard names the other agent when someone else holds the file', () => {
   }
 });
 
-test('guard normalizes Windows separators to the scope key form', () => {
+test('guard normalizes Windows separators to the scope key form', async () => {
   const r = repo();
   try {
     init({ cwd: r.dir, home: join(r.dir, 'no-home') });
     const ledger = ledgerIn(r.dir);
-    const tools = new AviseTools(ledger, policy());
-    const a = tools.registerAgent({ name: 'agent_a' }).data.agent_id;
-    const intent = tools.declareIntent({
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const intent = await tools.declareIntent({
       agent_id: a,
       summary: 'edit nested file',
       scopes: ['file:src/deep/nested.ts=MODIFY'],
     });
-    tools.claimScope({
+    await tools.claimScope({
       agent_id: a,
       intent_id: intent.data.intent_id,
       scopes: ['file:src/deep/nested.ts=MODIFY'],
@@ -429,25 +429,25 @@ test('guard normalizes Windows separators to the scope key form', () => {
 
 // ---------------------------------------------------------------- arbitrate
 
-test('arbitrate closes a conflict and is explicit that it does not move the lease', () => {
+test('arbitrate closes a conflict and is explicit that it does not move the lease', async () => {
   const r = repo();
   try {
     init({ cwd: r.dir, home: join(r.dir, 'no-home') });
     const ledger = ledgerIn(r.dir);
-    const tools = new AviseTools(ledger, policy());
-    const a = tools.registerAgent({ name: 'agent_a' }).data.agent_id;
-    const b = tools.registerAgent({ name: 'agent_b' }).data.agent_id;
-    const intentA = tools.declareIntent({
+    const tools = new AviseTools(new LocalBackend(ledger), policy());
+    const a = (await tools.registerAgent({ name: 'agent_a' })).data.agent_id;
+    const b = (await tools.registerAgent({ name: 'agent_b' })).data.agent_id;
+    const intentA = await tools.declareIntent({
       agent_id: a,
       summary: 'add retry wrapper to payment failures',
       scopes: ['symbol:PaymentService=EXTEND'],
     });
-    tools.claimScope({
+    await tools.claimScope({
       agent_id: a,
       intent_id: intentA.data.intent_id,
       scopes: ['symbol:PaymentService=EXTEND'],
     });
-    tools.declareIntent({
+    await tools.declareIntent({
       agent_id: b,
       summary: 'rewrite PaymentService',
       scopes: ['symbol:PaymentService=REPLACE'],
@@ -507,7 +507,7 @@ test('doctor diagnoses a missing MCP config and says how to fix it', () => {
   }
 });
 
-test('doctor is clean after init, and flags a missing mission as a warning only', () => {
+test('doctor is clean after init, and flags a missing mission as a warning only', async () => {
   const r = repo({ agents: ['.claude/', 'CLAUDE.md'] });
   try {
     init({ cwd: r.dir, home: r.dir });
@@ -523,7 +523,7 @@ test('doctor is clean after init, and flags a missing mission as a warning only'
     assert.doesNotMatch(out.text, /ERROR/);
 
     // With a mission set, that warning goes away.
-    new AviseTools(ledger, policy()).setMission({
+    await new AviseTools(new LocalBackend(ledger), policy()).setMission({
       goal: 'Cut payment failure rate below 1%.',
       non_goals: ['changing auth'],
       author: 'human',

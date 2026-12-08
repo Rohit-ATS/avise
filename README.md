@@ -96,6 +96,42 @@ cd ../repo-b && avise init --db /abs/path/to/repo/.avise/ledger.db
 `avise doctor` warns when a config points at a different ledger than the one
 it is inspecting.
 
+### Two agents on two machines
+
+A shared file no longer works, so the agents share a *relay* instead. One host
+runs the server over HTTP; it holds the only ledger.
+
+```bash
+# on the host that will hold the ledger
+avise-server --http --port 7391 --db /srv/avise/ledger.db
+# prints a join token once: that is what agents enrol with
+```
+
+Agents whose MCP client speaks the HTTP transport point at `http://host:7391/mcp`
+directly. Agents whose client can only launch a local command get the same
+relay over stdio:
+
+```bash
+avise mcp --relay http://host:7391 --token <join-token>
+```
+
+That is a proxy and nothing more. It keeps **no ledger and no cache**: every
+call is a round trip, because each one sits beside an LLM call that takes
+seconds and a cached "nobody holds this" is a licence to overwrite somebody. It
+has no clock of its own either — the relay times every lease, so a laptop whose
+clock is an hour out cannot talk itself into a write.
+
+**If the relay cannot be reached, the tools refuse.** They never report
+`clear`, because that word means *the referee checked and nobody holds this*,
+and an agent that reads it writes. Note that the pre-commit hook goes the other
+way and fails open: a commit must not be blocked by a broken referee, but a
+write must not be approved by one. The reasoning for both is in
+[decision 24](docs/decisions.md).
+
+A relay sees scope names, intent summaries and decisions. It never sees file
+contents, diffs or source code — see
+[the trust model](SECURITY.md#what-a-relay-can-see-and-what-it-cannot).
+
 ### Enforcing it
 
 By default avise is advisory: agents must choose to call it. To make writes
@@ -162,8 +198,8 @@ escalate_after   = 2
 |---|---|
 | `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
-| `packages/server` | the MCP server and its eight tools, over stdio and HTTP. |
-| `packages/cli` | `avise init / status / guard / arbitrate / doctor / mission`. |
+| `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
+| `packages/cli` | `avise init / status / guard / arbitrate / doctor / mission / mcp`. |
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |
 
 Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).

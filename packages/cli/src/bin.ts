@@ -4,6 +4,7 @@ import { ensureDbDir, resolvePaths } from '@avise/server';
 import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
 import { init, renderInit } from './init.js';
+import { parseRelayUrl, runMcpRelay } from './mcp.js';
 
 const USAGE = `avise — coordination for parallel AI coding agents
 
@@ -15,14 +16,24 @@ Usage:
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor                               check the install, and say how to fix it
+  avise mcp --relay <url> --token <tok>      serve MCP over stdio via a relay
 
 Options:
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
+  --relay <url> coordinate through an "avise-server --http" relay instead of a
+                local ledger file. Only for "avise mcp".
+  --token <tok> the relay's join token, printed by the relay on startup.
   -h, --help    show this
   -v, --version show the version
 
 Two agents must share one ledger to see each other. In separate git worktrees
 that means passing the same --db to each, since each worktree has its own root.
+
+Across machines they share a relay instead. "avise mcp" is for agents whose
+MCP client cannot speak the HTTP transport: it serves MCP over stdio and
+proxies every call to the relay, keeping no ledger and no cache of its own. If
+the relay cannot be reached, its tools refuse — they never report "clear",
+because a write must not be approved by a referee that was not consulted.
 `;
 
 const VERSION = '0.1.0';
@@ -44,6 +55,8 @@ try {
       allow: { type: 'boolean', default: false },
       deny: { type: 'boolean', default: false },
       note: { type: 'string' },
+      relay: { type: 'string' },
+      token: { type: 'string' },
       constraint: { type: 'string', multiple: true },
       'non-goal': { type: 'string', multiple: true },
       author: { type: 'string' },
@@ -170,6 +183,29 @@ switch (command) {
         }),
       ),
     );
+    break;
+  }
+
+  case 'mcp': {
+    if (values.relay === undefined) {
+      fail(
+        'mcp needs --relay <url>',
+        'avise mcp --relay http://relay.internal:7391 --token <join-token>',
+      );
+    }
+    const relay = parseRelayUrl(values.relay);
+    if ('error' in relay) fail(relay.error, relay.hint);
+    const token = (values.token ?? '').trim();
+    if (token === '') {
+      fail(
+        'mcp needs --token <tok>',
+        'The relay prints a join token on startup. Pass it here; the per-agent ' +
+          'token register_agent returns is adopted for every later call.',
+      );
+    }
+    // Never `emit`: stdout belongs to the MCP protocol from here on, and this
+    // call does not return until the agent disconnects.
+    await runMcpRelay({ url: relay.url, token });
     break;
   }
 
