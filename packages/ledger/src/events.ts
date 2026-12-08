@@ -17,6 +17,12 @@ export const EVENT_TYPES = [
   'intent.done',
   'intent.status',
   'mission.set',
+  // Observations, not state changes. These three are what make per-model
+  // compliance measurable at all: without them the events table records what
+  // the ledger was told, never what an agent actually did next.
+  'write.allowed',
+  'write.blocked',
+  'scope.queried',
 ] as const;
 
 export type EventType = (typeof EVENT_TYPES)[number];
