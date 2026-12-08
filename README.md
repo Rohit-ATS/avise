@@ -43,38 +43,44 @@ BLOCKED  symbol:PaymentService
 ```
 
 The verdict comes from a 6x6 lookup table. No model call, so it is fast, free,
-auditable and benchmarkable.
+auditable and benchmarkable. Run `avise demo` to watch two agents produce that
+block for themselves, with nothing installed.
 
 ## Quickstart
 
-From a cold clone:
+From a cold clone to the block above, in three commands:
 
 ```bash
 git clone <this repo> && cd avise
-npm install
-npm run build
-npm test            # expect: all workspaces pass
+npm install && npm run build
+node packages/cli/bin/avise demo
 ```
+
+`avise demo` spins up a throwaway ledger, has two agents collide over one
+symbol, and prints the block one of them got. No agent, no config, no network,
+no model call — and it removes the ledger on the way out. It is the fastest
+way to see what avise does, and it works before anything else is set up.
+(`npm test` runs the full suite, but it is not on the path to seeing a block.)
 
 Then wire it into your own repo:
 
 ```bash
 cd /path/to/your/repo
-node /path/to/avise/packages/cli/bin/avise init
+node /path/to/avise/packages/cli/bin/avise init \
+  --mission  "Cut payment failure rate below 1% this quarter." \
+  --non-goal "changing the auth system this sprint"
 ```
 
-`init` detects the agents installed in the repo, merges an `avise` MCP server
-entry into each agent's config — backing the file up first and keeping every
-server already there — writes `AVISE.md`, and adds `.avise/` to `.gitignore`.
-It prints exactly what it changed, and running it twice changes nothing.
+`init` detects the agents installed here, merges an `avise` MCP server entry
+into each agent's config — backing the file up first and keeping every server
+already there — writes `AVISE.md`, adds `.avise/` to `.gitignore`, and records
+the mission if you passed one. It prints exactly what it changed, and running
+it twice changes nothing.
 
-Set the mission so agents know why the work exists:
-
-```bash
-avise mission set "Cut payment failure rate below 1% this quarter." \
-  --constraint "must stay backward compatible with the v1 API" \
-  --non-goal   "changing the auth system this sprint"
-```
+Two details worth knowing. Claude Code and Cursor read a project-level config,
+so `init` wires them up inside your repo. Codex reads only
+`~/.codex/config.toml`, which is outside it — so `init` detects Codex, prints
+the block to paste, and edits that file only if you pass `--global`.
 
 Restart your agent, then watch it:
 
@@ -203,7 +209,7 @@ escalate_after   = 2
 | `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
 | `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
-| `packages/cli` | `avise init / status / guard / arbitrate / doctor / mission / mcp`. |
+| `packages/cli` | `avise demo / init / status / guard / arbitrate / doctor / mission / mcp`. |
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |
 
 Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).

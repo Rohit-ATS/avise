@@ -44,6 +44,14 @@ jobs:
       - name: core purity, build, unit tests, integration test
         run: npm test
 
+      # The path a new user walks, walked by CI: install, build, init into a
+      # throwaway repo, declare, claim, collide, assert the block. Separate
+      # from `npm test` so a broken quickstart is named as such in the log
+      # rather than buried in a suite, and run on both platforms because the
+      # native dependency and the hook templates differ between them.
+      - name: cold-clone end-to-end check
+        run: npm run test:e2e
+
   # Not a real test — a join point. This is the one context the ruleset names.
   ci-gate:
     name: ci-gate
