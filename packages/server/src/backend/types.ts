@@ -6,7 +6,7 @@ import type {
   Mission,
   Scope,
 } from '@avise/core';
-import type { Agent, GrantResult, Intent } from '@avise/ledger';
+import type { Agent, EventRow, GrantResult, Intent } from '@avise/ledger';
 
 /**
  * The seam between the avise tools and whatever stores the ledger.
@@ -123,6 +123,37 @@ export interface LedgerBackend {
   // MUST drop it and let the relay stamp its own clock; see `now()` above.
   activeScopes(opts?: { excludeAgentId?: string; now?: number }): Promise<HeldScope[]>;
   scopeHolders(normKey: string, now?: number): Promise<HeldScope[]>;
+
+  /**
+   * The append-only audit log, in sequence order, from `sinceSeq` exclusive.
+   *
+   * No tool calls this. It is here for the things that *show* the ledger
+   * rather than coordinate through it — `avise dash`, and anything after it.
+   *
+   * Those could have used `ReadOnlyLedger` instead, and that is exactly the
+   * trap this closes: `ReadOnlyLedger` is a `Ledger`, and a `Ledger` is a
+   * SQLite file on this machine. A fleet view typed against it would work
+   * beautifully for one person and be structurally incapable of showing a
+   * team, which is the one case worth having a fleet view for. Behind the
+   * seam, the cross-machine view costs nothing extra.
+   *
+   * Why this is the ONLY read added, when a view also wants held scopes, open
+   * conflicts and blocked intents: all three are derivable from the log, and
+   * deriving them is `packages/dash`'s whole design. Three more wire methods
+   * for data the log already carries would be three more chances for the
+   * local and remote paths to disagree.
+   *
+   * Conflict *resolution* is deliberately absent. Arbitration is a human
+   * write, and who may perform one over a relay is a real authorization
+   * question — `actsAs` has no rule for "a person, not an agent" — not a
+   * missing method. Until that is answered, a relay-backed dash shows the
+   * `avise arbitrate` command rather than offering a button that cannot work.
+   *
+   * `sinceSeq` is a sequence, never a timestamp: sequences are assigned by
+   * whoever holds the ledger and cannot run backwards, which is what makes
+   * this a safe cursor for a poll across machines.
+   */
+  events(sinceSeq?: number): Promise<EventRow[]>;
 
   // --- conflicts
   recordConflict(

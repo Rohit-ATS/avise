@@ -6,7 +6,14 @@ import type {
   Mission,
   Scope,
 } from '@avise/core';
-import { openLedger, type Agent, type GrantResult, type Intent, type Ledger } from '@avise/ledger';
+import {
+  openLedger,
+  type Agent,
+  type EventRow,
+  type GrantResult,
+  type Intent,
+  type Ledger,
+} from '@avise/ledger';
 import { hashToken, newToken } from '../auth.js';
 import type { LedgerBackend } from './types.js';
 
@@ -142,6 +149,19 @@ export class LocalBackend implements LedgerBackend {
 
   async scopeHolders(normKey: string, now?: number): Promise<HeldScope[]> {
     return this.ledger.scopeHolders(normKey, now);
+  }
+
+  // --- audit reads
+  //
+  // Note which method this delegates to: `Ledger.events`, which belongs to
+  // `ReadOnlyLedger` and provably appends nothing. The mutating reads on
+  // `Ledger` — `status`, `activeScopes`, `scopeHolders` — reap lapsed leases
+  // on their way to the rows, which is right for a coordination path and
+  // wrong for a view: a dash that reaped leases would be writing to the
+  // ledger it reports on, and would then draw its own writes back as history.
+
+  async events(sinceSeq?: number): Promise<EventRow[]> {
+    return this.ledger.events(sinceSeq);
   }
 
   // --- conflicts

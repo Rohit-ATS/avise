@@ -6,7 +6,7 @@ import type {
   Mission,
   Scope,
 } from '@avise/core';
-import type { Agent, GrantResult, Intent } from '@avise/ledger';
+import type { Agent, EventRow, GrantResult, Intent } from '@avise/ledger';
 import type { LedgerBackend } from './types.js';
 import { RELAY_RPC_PREFIX, wireMethod, type RelayResponse } from './wire.js';
 
@@ -331,6 +331,19 @@ export class RemoteBackend implements LedgerBackend {
 
   async scopeHolders(normKey: string, _now?: number): Promise<HeldScope[]> {
     return this.#call<HeldScope[]>('scopeHolders', normKey);
+  }
+
+  // --- audit reads
+  //
+  // This is the method that makes the cross-machine fleet view work, and it
+  // needed no new machinery: `seq` is assigned by the relay and is monotonic
+  // there, so a client polling from its last cursor is asking a question with
+  // one right answer however many machines are involved. A cursor expressed as
+  // a timestamp would not have that property across two skewed clocks, which
+  // is why the seam takes a sequence.
+
+  async events(sinceSeq?: number): Promise<EventRow[]> {
+    return this.#call<EventRow[]>('events', sinceSeq ?? 0);
   }
 
   // --- conflicts

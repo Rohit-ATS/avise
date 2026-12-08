@@ -9,7 +9,12 @@ import { createRequestHandler, establishJoinToken } from './http.js';
 import { DEFAULT_POLICY, type Policy } from './policy.js';
 import type { AviseContext } from './server.js';
 import { AviseTools } from './tools.js';
-import { agentAHolds, runToolsSuite, type SuiteHarness } from './tools.shared.js';
+import {
+  agentAHolds,
+  runEventsSuite,
+  runToolsSuite,
+  type SuiteHarness,
+} from './tools.shared.js';
 
 /**
  * The tools suite, run twice: against SQLite and against a relay.
@@ -158,6 +163,13 @@ async function remoteHarness(over: Partial<Policy> = {}): Promise<SuiteHarness> 
 
 runToolsSuite('local', localHarness);
 runToolsSuite('relay', remoteHarness);
+
+// The audit read on the seam. Same suite, both backends, for the same reason:
+// a cursor that behaved differently over a relay would make a cross-machine
+// fleet view skip or repeat events, and only on the machine that does not hold
+// the ledger.
+runEventsSuite('local', localHarness);
+runEventsSuite('relay', remoteHarness);
 
 // ---------------------------------------------------------------------------
 // parity, and the clock
