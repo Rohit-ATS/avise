@@ -114,6 +114,21 @@ export interface RemoteBackendOptions {
   fetch?: typeof globalThis.fetch;
 }
 
+/**
+ * Strips trailing slashes from the relay URL, without a regular expression.
+ *
+ * `/\/+$/` is quadratic on a string of many slashes, which CodeQL reports as
+ * polynomial ReDoS. The URL here comes from an operator's own `--relay` flag
+ * rather than from an agent, so it is not reachable by an attacker — but the
+ * pattern is genuinely quadratic, and a loop is linear and needs no argument
+ * about who controls the input. 0x2f is '/'.
+ */
+function withoutTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 0x2f) end -= 1;
+  return url.slice(0, end);
+}
+
 export class RemoteBackend implements LedgerBackend {
   readonly url: string;
   readonly #joinToken: string;
@@ -132,7 +147,7 @@ export class RemoteBackend implements LedgerBackend {
   #agentToken: string | null = null;
 
   constructor(opts: RemoteBackendOptions) {
-    this.url = opts.url.replace(/\/+$/, '');
+    this.url = withoutTrailingSlashes(opts.url);
     this.#joinToken = opts.token;
     this.#timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.#fetch = opts.fetch ?? globalThis.fetch;
