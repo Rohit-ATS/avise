@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { openLedger, type Ledger } from '@avise/ledger';
 import { ensureDbDir, resolvePaths } from '@avise/server';
+import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
 import { init, renderInit } from './init.js';
@@ -37,7 +38,47 @@ the relay cannot be reached, its tools refuse — they never report "clear",
 because a write must not be approved by a referee that was not consulted.
 `;
 
-const VERSION = '0.1.0';
+/**
+ * The version is read from this package's own package.json rather than kept in
+ * a constant here.
+ *
+ * A constant is a second place for the version to live, and nothing keeps the
+ * two in step: the release workflow's guard refuses to publish when a tag
+ * disagrees with the five packages' package.json files, and it has no idea
+ * this file exists. So a constant drifts silently and `avise --version` starts
+ * lying about which build you are running -- which is the one question it is
+ * asked, usually while someone is reporting a bug.
+ *
+ * `../package.json` resolves the same way in both layouts that matter: from a
+ * clone it is packages/cli/package.json, and from an install it is the
+ * installed package's own manifest, since npm always ships package.json
+ * whatever `files` says.
+ */
+function readVersion(): string {
+  const manifest = new URL('../package.json', import.meta.url);
+  let raw: string;
+  try {
+    raw = readFileSync(manifest, 'utf8');
+  } catch (err) {
+    fail(
+      `could not read its own package.json at ${manifest.pathname}: ${(err as Error).message}`,
+      'That means this install is incomplete. Reinstall avise.',
+    );
+  }
+  let version: unknown;
+  try {
+    version = (JSON.parse(raw) as { version?: unknown }).version;
+  } catch (err) {
+    fail(`its own package.json is not valid JSON: ${(err as Error).message}`);
+  }
+  // Refused rather than guessed at. Printing a placeholder would be worse than
+  // failing: it reads as a real answer, and it is the answer somebody pastes
+  // into a bug report.
+  if (typeof version !== 'string' || version.trim() === '') {
+    fail('its own package.json has no version field', 'That means this install is incomplete.');
+  }
+  return version;
+}
 
 function fail(message: string, hint?: string): never {
   process.stderr.write(`avise: ${message}\n${hint ? `       ${hint}\n` : ''}`);
@@ -72,13 +113,18 @@ try {
 const { values, positionals } = parsed;
 const command = positionals[0];
 
+// Before the help branch, and that order is the whole fix. `--version` carries
+// no positional, so `command === undefined` held first and printed the usage
+// block with exit 2 -- the version check below it was unreachable for the one
+// invocation anybody writes. A flag the help text documents answered with the
+// help text, under a failing exit code, reads as a broken install.
+if (values.version) {
+  process.stdout.write(`${readVersion()}\n`);
+  process.exit(0);
+}
 if (values.help || command === undefined || command === 'help') {
   process.stdout.write(USAGE);
   process.exit(command === undefined && !values.help ? 2 : 0);
-}
-if (values.version) {
-  process.stdout.write(`${VERSION}\n`);
-  process.exit(0);
 }
 
 const dbOpt = values.db !== undefined ? { db: values.db } : {};
