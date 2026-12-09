@@ -30,8 +30,12 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 // expectation from the thing under test makes the check vacuous: a package.json
 // that lost its bin field entirely would agree with its own tarball and pass.
 // This is the #121 regression written down.
+// The published name of the CLI. Unscoped 'avise' is refused by npm as too
+// similar to 'vite' (see #127), so the CLI ships scoped.
+const CLI_PACKAGE = '@avise/cli';
+
 const REQUIRED_BINS = {
-  avise: { avise: 'bin/avise' },
+  [CLI_PACKAGE]: { avise: 'bin/avise' },
   '@avise/server': { 'avise-server': 'dist/bin.js' },
 };
 
@@ -295,7 +299,7 @@ function cliTarball(tarballs) {
   for (const tgz of tarballs) {
     try {
       const m = JSON.parse(tarRead(tgz, 'package/package.json').toString('utf8'));
-      if (m.name === 'avise') return tgz;
+      if (m.name === CLI_PACKAGE) return tgz;
     } catch {
       /* reported elsewhere */
     }
@@ -305,7 +309,7 @@ function cliTarball(tarballs) {
 
 function checkCliContents(tgz) {
   if (!tgz) {
-    fail('cli tarball contents', 'no tarball packed for the "avise" package');
+    fail('cli tarball contents', 'no tarball packed for the ' + CLI_PACKAGE + ' package');
     return;
   }
   const entries = tarList(tgz);
