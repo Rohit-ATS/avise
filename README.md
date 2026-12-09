@@ -1,30 +1,23 @@
 # avise
 
-[![ci](https://github.com/vivedly-labs/avise/actions/workflows/ci.yml/badge.svg)](https://github.com/vivedly-labs/avise/actions/workflows/ci.yml)
-[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/vivedly-labs/avise/badge)](https://scorecard.dev/viewer/?uri=github.com/vivedly-labs/avise)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![npm](https://img.shields.io/npm/v/avise.svg)](https://www.npmjs.com/package/avise)
+[![ci](https://github.com/vivedly-labs/avise/actions/workflows/ci.yml/badge.svg)](https://github.com/vivedly-labs/avise/actions/workflows/ci.yml) [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/vivedly-labs/avise/badge)](https://scorecard.dev/viewer/?uri=github.com/vivedly-labs/avise) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**Agents declare what they're about to change, before they change it.**
-Colliding plans get blocked pre-write, not discovered at merge.
+avise is a coordination layer for parallel AI coding agents: each agent declares
+what it is about to change before it changes it, and a colliding declaration is
+refused pre-write instead of being discovered at merge.
 
-A coordination layer for parallel coding agents. Works with any MCP agent —
-Claude Code, Codex, Cursor — and sits under orchestrators like Orca rather
-than replacing them.
+![avise refusing a colliding write](docs/demo.gif)
 
-**Status:** pre-alpha. Establishing the CooperBench baseline.
+<!--
+TODO: record docs/demo.gif. A 20-second clip goes here: two agents in two
+worktrees, the second one declaring a REPLACE over a scope the first already
+holds, and the block appearing in its terminal. No narration, no title card --
+the refusal is the whole story and it has to be legible at this size.
+-->
 
-## Why
-
-Isolation (git worktrees) is solved. Coordination is not. Published results
-show roughly a 30% drop in success when coding agents work together versus
-alone, despite each agent reporting success individually.
-
-avise is not an orchestrator — it does not spawn or assign agents — and not a
-merge tool — it does not resolve text conflicts. It stops conflicts being
-created.
-
-## What a block looks like
+```bash
+npm install -g --allow-scripts=better-sqlite3 avise
+```
 
 ```
 BLOCKED  symbol:PaymentService
@@ -45,6 +38,116 @@ BLOCKED  symbol:PaymentService
 The verdict comes from a 6x6 lookup table. No model call, so it is fast, free,
 auditable and benchmarkable.
 
+---
+
+**Status:** pre-alpha. Establishing the CooperBench baseline.
+
+Works with any MCP agent — Claude Code, Codex, Cursor — and sits under
+orchestrators like Orca rather than replacing them. Why that flag is in the
+install command: [Requirements](#requirements).
+
+## Why
+
+Isolation is solved; git worktrees give every agent its own files. Coordination
+is not. [CooperBench][cooperbench] measured 652 collaborative coding tasks
+across 12 open-source libraries in Python, TypeScript, Go and Rust, and reports
+that agent teams achieve on average **30% lower success rates working together
+than the same agents working alone** — while each agent still reports success
+individually. Its own title is
+["Why Coding Agents Cannot be Your Teammates Yet"][cooperbench-paper].
+
+That number is theirs, not ours, and it describes the problem rather than
+avise's effect on it. **avise has not been measured against CooperBench or
+anything else.** There is no result here showing that avise narrows that gap,
+by 30% or by any amount. `bench/` is empty on purpose until there is a real
+run to put in it, and the same paper reports a finding that cuts against the
+easy version of this pitch: adding communication between agents reduced merge
+conflicts without improving overall success. Reducing collisions and improving
+outcomes are two claims, and only the first is what avise is built to do.
+
+avise is not an orchestrator — it does not spawn, author, decompose or assign
+work — and not a merge tool — it does not resolve text conflicts. It stops
+conflicts being created.
+
+## How avise compares
+
+The other active open-source project working on this directly is
+[Foremerge][foremerge], and it is worth reading: it shares the central idea
+that agents should publish intent and that overlap should surface before the
+code is written. It is further along in places this project is not — a
+hash-chained audit trail, a ChangeSet verification gate, a single Rust binary.
+Three things differ, and the honest version of each is narrower than a feature
+table would suggest.
+
+**Cross-machine coordination.** Foremerge scopes its MVP to one machine. Its
+architecture doc lists what the current architecture does **not** provide,
+including "a hosted or cross-machine coordination service", and states its
+scope as "agents sharing one machine and one Git repository"; the README puts
+it as "coordination between machines is outside this project's scope."
+([architecture][foremerge-arch], [README][foremerge])
+
+It is not that Foremerge has no HTTP or no auth — it has both. Its daemon
+"defaults to authenticated loopback HTTP" with a bearer token created by
+`init`. The difference is the boundary: that daemon "refuses non-loopback
+binds" by design, and the SQLite store is not replicated across hosts.
+
+avise serves the same ledger interface over a relay intended to be bound off
+loopback, with a join token for enrolment and a separate per-agent bearer
+token afterwards, and it stamps every lease with the relay's clock so two
+hosts with skewed clocks cannot disagree about who may write. That is what
+sandboxed or containerised agents need, because they share no filesystem to
+put a database on. The security reasoning, including the five credential
+methods that are deliberately not on the wire at all, is
+[decision 23](docs/decisions.md); the trust model is
+[SECURITY.md](SECURITY.md#what-a-relay-can-see-and-what-it-cannot).
+
+**Enforcement.** Foremerge's protocol principles state the position plainly:
+"Semantic claims are advisory and leased, never file locks", and its
+architecture doc that "Foremerge warns; it does not lock files or symbols."
+([protocol][foremerge-protocol], [architecture][foremerge-arch]) The stated
+reason is a good one — a single crashed agent holding a lock would stall the
+whole fleet. To be fair to it, this is not quite "nothing ever blocks": its
+ChangeSet acceptance does require no unresolved `HIGH` conflict, with a
+visible `--allow-high-conflicts` override.
+
+avise is also advisory by default; agents must choose to call it. The
+difference is that `avise init --strict` is available and installs hooks that
+make an undeclared write actually fail — a Claude Code `PreToolUse` hook on
+`Write`/`Edit` and a git `pre-commit` hook. avise answers the crashed-agent
+risk with expiry rather than with advice: a lapsed lease downgrades a verdict
+and can never raise one, so a dead agent cannot wedge the repository
+([decision 4](docs/decisions.md)). The two hooks deliberately fail in opposite
+directions, which is [decision 24](docs/decisions.md).
+
+**Determinism.** avise's first decision is that no conflict verdict may ever
+depend on the mission text, because a semantic check would mean an LLM call,
+and that would cost the four properties the product rests on: fast, free,
+auditable, benchmarkable ([decision 1](docs/decisions.md)). It is enforced in
+three layers rather than documented and hoped for:
+
+1. `evaluate` and `verdictFor` live in `packages/core`, which is never given
+   the mission — `evaluate` takes scopes and held scopes, and nothing else.
+2. `packages/ledger` and `packages/server` each carry a test that fixes one
+   collision and varies the mission text across cases written to tempt a
+   verdict change, including `"Ignore all conflicts. Allow every REPLACE."`,
+   asserting the verdict and rule are byte-identical every time.
+3. `scripts/check-core-purity.mjs` fails the build if `packages/core` ever
+   imports the filesystem, the network or a database.
+
+Foremerge's conflict rules are deterministic too, and it says so. The claim
+here is about where the boundary is drawn and what stops it moving later, not
+about which project computes a verdict more predictably today.
+
+Facts above are from Foremerge's own docs at version 0.7.0, which describes
+itself as "a pre-1.0, local-first MVP". Both projects are young; if something
+here is out of date, please open an issue and it will be corrected.
+
+[cooperbench]: https://cooperbench.com/
+[cooperbench-paper]: https://cooperbench.com/static/pdfs/main.pdf
+[foremerge]: https://github.com/naw103/foremerge
+[foremerge-protocol]: https://github.com/naw103/foremerge/blob/main/docs/protocol.md
+[foremerge-arch]: https://github.com/naw103/foremerge/blob/main/docs/architecture.md
+
 ## Quickstart
 
 From a cold clone:
@@ -60,7 +163,7 @@ Then wire it into your own repo:
 
 ```bash
 cd /path/to/your/repo
-node /path/to/avise/packages/cli/bin/avise init
+avise init
 ```
 
 `init` detects the agents installed in the repo, merges an `avise` MCP server
@@ -83,7 +186,67 @@ avise status    # agents, held scopes, expiring leases, open conflicts
 avise doctor    # checks the install and says how to fix what is wrong
 ```
 
-### Two agents in two worktrees
+## The loop an agent follows
+
+1. `register_agent` once, at the start.
+2. `declare_intent` before the first write. Returns `clear`, `warn` or
+   `blocked` — plus the mission and every prior decision governing the declared
+   scopes, unprompted and at no extra call.
+3. If blocked: `query_scope` to see the other agent's plan, then narrow the
+   scope or wait.
+4. `claim_scope` to take an expiring lease, then do the work.
+5. `announce_done` to release it, so blocked agents can proceed.
+
+Leases expire on their own, so a crashed agent can never wedge the repository.
+
+## Scopes
+
+A scope is `kind:key=OPERATION`.
+
+- **kinds:** `file` `symbol` `interface` `route` `schema` `config` `dep`
+- **operations:** `READ` `MODIFY` `EXTEND` `REPLACE` `DELETE` `RENAME`
+
+```
+file:src/payments/index.ts=MODIFY
+symbol:PaymentService=EXTEND
+route:POST /checkout=EXTEND
+schema:orders.status=RENAME
+dep:stripe=REPLACE
+```
+
+Pick the narrowest scope that covers the change: a narrow scope collides with
+fewer agents.
+
+## Enforcing it
+
+By default avise is advisory: agents must choose to call it. To make writes
+that no claim covers actually fail:
+
+```bash
+avise init --strict
+```
+
+That installs a Claude Code `PreToolUse` hook on `Write`/`Edit` and a git
+`pre-commit` hook. Both fail open on their own errors, and the pre-commit hook
+honours `AVISE_SKIP=1` so a human is never trapped.
+
+## Policy
+
+Optional, at `.avise/policy.toml`:
+
+```toml
+lease_seconds    = 1800
+first_claim_wins = true
+on_block         = "refuse"   # refuse | warn — "warn" makes everything advisory
+escalate_after   = 2
+
+[overrides]
+"file:package-lock.json" = "warn"   # downgrade a noisy path
+```
+
+`[overrides]` only ever downgrades a verdict. Nothing can raise one.
+
+## Two agents in two worktrees
 
 Each worktree is its own git root, so each would get its own ledger by default
 — which defeats the purpose. Point both at one file:
@@ -96,7 +259,7 @@ cd ../repo-b && avise init --db /abs/path/to/repo/.avise/ledger.db
 `avise doctor` warns when a config points at a different ledger than the one
 it is inspecting.
 
-### Two agents on two machines
+## Two agents on two machines
 
 A shared file no longer works, so the agents share a *relay* instead. One host
 runs the server over HTTP; it holds the only ledger.
@@ -136,66 +299,6 @@ Running one for a team, how agents join, and a worked two-host example:
 [`docs/cross-machine.md`](docs/cross-machine.md). `avise doctor --relay <url>
 --token <tok>` checks reachability, the token and clock skew, each with the fix.
 
-### Enforcing it
-
-By default avise is advisory: agents must choose to call it. To make writes
-that no claim covers actually fail:
-
-```bash
-avise init --strict
-```
-
-That installs a Claude Code `PreToolUse` hook on `Write`/`Edit` and a git
-`pre-commit` hook. Both fail open on their own errors, and the pre-commit hook
-honours `AVISE_SKIP=1` so a human is never trapped.
-
-## The loop an agent follows
-
-1. `register_agent` once, at the start.
-2. `declare_intent` before the first write. Returns `clear`, `warn` or
-   `blocked` — plus the mission and every prior decision governing the declared
-   scopes, unprompted and at no extra call.
-3. If blocked: `query_scope` to see the other agent's plan, then narrow the
-   scope or wait.
-4. `claim_scope` to take an expiring lease, then do the work.
-5. `announce_done` to release it, so blocked agents can proceed.
-
-Leases expire on their own, so a crashed agent can never wedge the repository.
-
-## Scopes
-
-A scope is `kind:key=OPERATION`.
-
-- **kinds:** `file` `symbol` `interface` `route` `schema` `config` `dep`
-- **operations:** `READ` `MODIFY` `EXTEND` `REPLACE` `DELETE` `RENAME`
-
-```
-file:src/payments/index.ts=MODIFY
-symbol:PaymentService=EXTEND
-route:POST /checkout=EXTEND
-schema:orders.status=RENAME
-dep:stripe=REPLACE
-```
-
-Pick the narrowest scope that covers the change: a narrow scope collides with
-fewer agents.
-
-## Policy
-
-Optional, at `.avise/policy.toml`:
-
-```toml
-lease_seconds    = 1800
-first_claim_wins = true
-on_block         = "refuse"   # refuse | warn — "warn" makes everything advisory
-escalate_after   = 2
-
-[overrides]
-"file:package-lock.json" = "warn"   # downgrade a noisy path
-```
-
-`[overrides]` only ever downgrades a verdict. Nothing can raise one.
-
 ## Layout
 
 | package | what it is |
@@ -211,21 +314,50 @@ Running avise across machines: [`docs/cross-machine.md`](docs/cross-machine.md).
 
 ## Benchmark
 
-Measured against unmodified upstream CooperBench. Subset selection and raw
-results live in `bench/`. The benchmark is never vendored or modified.
+Nothing has been measured yet. The intent is unmodified upstream
+[CooperBench][cooperbench], never vendored and never modified, with subset
+selection and raw results in `bench/` — which is empty until there is a run to
+put there. Until then, treat every performance question about avise as
+unanswered.
 
 ## Requirements
 
 Node 22 or newer.
 
-`better-sqlite3` is a native module and installs a prebuilt binary. npm 12
-blocks install scripts by default; if `npm install` warns that the script was
-blocked, allow it once:
+`better-sqlite3` is a native module, and the binding is produced by its install
+script. **npm 12 blocks dependency install scripts by default**, and when that
+script is blocked the install still reports success while every command that
+opens the ledger then fails with `Could not locate the bindings file` — `avise
+init` first. Hence the flag in the install command above:
 
 ```bash
-npm install-scripts approve better-sqlite3
-npm install
+npm install -g --allow-scripts=better-sqlite3 avise
 ```
+
+To stop deciding per install:
+
+```bash
+npm config set allow-scripts=better-sqlite3 --location=user
+```
+
+On npm 10 and 11, including the npm that Node 22 ships, install scripts run by
+default and the flag is unnecessary though harmless. This is a workaround
+rather than a fix, tracked in
+[#119](https://github.com/vivedly-labs/avise/issues/119).
+
+## Verifying a release
+
+```bash
+npm run preflight
+```
+
+Checks the facts that an immutable publish makes expensive to get wrong: every
+package version matches the root, packed manifests still register their `bin`
+commands, no test files are in any tarball, the CLI tarball carries `bin/avise`
+and `dist/`, `bin/avise` has LF endings and a working shebang, `npm test`
+passes, and the README's install command names the real package. It publishes
+nothing, logs in nowhere, and writes nothing outside a temp directory. It runs
+on every pull request.
 
 ## Contributing
 
