@@ -1,11 +1,11 @@
-# @avise/cli
+# avise
 
 Command-line interface for avise: coordination for parallel AI coding agents.
 
 The command-line entry point to [avise](https://github.com/vivedly-labs/avise).
 
 ```bash
-npm install -g @avise/cli
+npm install -g avise
 avise --help
 ```
 
