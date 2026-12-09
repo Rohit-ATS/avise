@@ -14,7 +14,7 @@
     }
   },
   "bin": {
-    "avise": "./bin/avise"
+    "avise": "bin/avise"
   },
   "files": [
     "bin",
