@@ -7,7 +7,7 @@ what it is about to change before it changes it, and a colliding declaration is
 refused pre-write instead of being discovered at merge.
 
 ```bash
-npm install -g --allow-scripts=better-sqlite3 @avise/cli
+npm install -g @avise/cli
 ```
 
 ```
@@ -313,28 +313,24 @@ unanswered.
 
 ## Requirements
 
-Node 22 or newer.
+Node 22.13.0 or newer. Nothing else: no compiler, no Python, no install script,
+no native module.
 
-`better-sqlite3` is a native module, and the binding is produced by its install
-script. **npm 12 blocks dependency install scripts by default**, and when that
-script is blocked the install still reports success while every command that
-opens the ledger then fails with `Could not locate the bindings file` — `avise
-init` first. Hence the flag in the install command above:
+The ledger is SQLite through [`node:sqlite`][node-sqlite], which ships inside
+Node itself. 22.13.0 is the floor because that is the release where `node:sqlite`
+stopped needing `--experimental-sqlite`. It is still marked experimental
+upstream, and the surface avise depends on — `DatabaseSync`, `prepare`,
+`exec` — has not changed across the 22, 23, 24 and 25 lines.
 
-```bash
-npm install -g --allow-scripts=better-sqlite3 @avise/cli
-```
+avise used to depend on `better-sqlite3`, whose binding is produced by an install
+script. npm 12 blocks dependency install scripts by default, so a plain
+`npm install -g` reported success and then failed on first use with
+`Could not locate the bindings file`. That is
+[#119](https://github.com/vivedly-labs/avise/issues/119), and moving to
+`node:sqlite` is the fix rather than a flag to remember: there is no install
+script left to allow.
 
-To stop deciding per install:
-
-```bash
-npm config set allow-scripts=better-sqlite3 --location=user
-```
-
-On npm 10 and 11, including the npm that Node 22 ships, install scripts run by
-default and the flag is unnecessary though harmless. This is a workaround
-rather than a fix, tracked in
-[#119](https://github.com/vivedly-labs/avise/issues/119).
+[node-sqlite]: https://nodejs.org/api/sqlite.html
 
 ## Verifying a release
 
