@@ -42,6 +42,23 @@ jobs:
           cache: npm
           registry-url: 'https://registry.npmjs.org'
 
+      # Pinned to the 11 line rather than @latest, which is npm 12 today and
+      # npm 13 eventually. Two reasons, and the second is the sharp one.
+      #
+      # Everything else in this file is pinned -- every action to a SHA -- and
+      # a publish job is the last place to let a major version float in under
+      # you. And npm 12 blocks install scripts by default, which makes the
+      # root package.json's "allowScripts" key load-bearing HERE and nowhere
+      # else: ci.yml runs the npm that Node 22 ships, so install scripts run
+      # freely there. Under npm 12 a better-sqlite3 bump that forgot to update
+      # that key would pass every check on the pull request and then fail in
+      # this job, on a tag push, after the version guard -- which is exactly
+      # the quiet failure CONTRIBUTING warns about, discovered at the worst
+      # moment. npm 11 does the OIDC exchange and leaves that policy alone.
+      - name: Trusted publishing needs npm >= 11.5.1; Node 22 ships npm 10
+        run: npm i -g npm@11
+      - run: npm --version
+
       - run: npm ci
       - run: npm test
 
