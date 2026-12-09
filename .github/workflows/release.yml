@@ -123,6 +123,43 @@ jobs:
           # have been a secret is the line just removed.
           cat "$npmrc"
 
+      # Diagnostic, dispatch only, so it can never affect a real publish.
+      #
+      # A refused OIDC exchange is reported by npm as ENEEDAUTH -- "you need to
+      # log in" -- which hides the registry's actual reason and gives nothing to
+      # compare against the trusted-publisher settings. This prints the claims
+      # GitHub is asserting and the registry's verbatim answer, so a mismatch
+      # can be read off rather than guessed at. It prints claims, never the
+      # token.
+      - name: Show the OIDC claims and the registry's answer (dispatch only)
+        if: github.event_name != 'push'
+        env:
+          AUD: npm:registry.npmjs.org
+        run: |
+          tok=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                   "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).value")
+          if [ -z "$tok" ] || [ "$tok" = "undefined" ]; then
+            echo "::error::no OIDC token issued -- id-token: write is not in effect"
+            exit 1
+          fi
+          echo "--- claims GitHub is asserting (token itself not printed) ---"
+          printf %s "$tok" | cut -d. -f2 | tr "_-" "/+" \
+            | awk '{ while (length($0) % 4) $0 = $0 "="; print }' \
+            | base64 -d 2>/dev/null \
+            | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const j=JSON.parse(d);for(const k of ['iss','aud','sub','repository','repository_owner','workflow_ref','job_workflow_ref','environment','ref','event_name'])console.log('  '+k+' = '+(j[k]===undefined?'(absent)':j[k]))})"
+          echo
+          echo "--- what the registry says to that token, per package ---"
+          for pkg in @avise/core @avise/ledger @avise/server @avise/cli @avise/hooks; do
+            enc=$(printf %s "$pkg" | sed "s|/|%2f|")
+            code=$(curl -sS -o /tmp/body -w "%{http_code}" -X POST \
+                     -H "Content-Type: application/json" \
+                     -d "{\"id_token\":\"$tok\"}" \
+                     "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/$enc")
+            printf "  %-16s HTTP %s  " "$pkg" "$code"
+            # Print the body, but never a token the exchange might return.
+            node -e "const fs=require('fs');let t='';try{t=fs.readFileSync('/tmp/body','utf8')}catch(e){};try{const j=JSON.parse(t);if(j.token)j.token='<redacted>';console.log(JSON.stringify(j))}catch(e){console.log(t.slice(0,200))}"
+          done
+
       - name: Publish with provenance
         if: github.event_name == 'push'
         run: npm publish --workspaces --provenance --access public
