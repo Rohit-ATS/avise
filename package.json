@@ -15,7 +15,8 @@
     "test:integration": "node --test test/integration/dist/*.test.js",
     "pretest:integration": "tsc -p test/integration/tsconfig.json",
     "clean": "node scripts/clean.mjs",
-    "lint": "node scripts/check-core-purity.mjs"
+    "lint": "node scripts/check-core-purity.mjs",
+    "preflight": "node scripts/preflight-release.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
