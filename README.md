@@ -6,15 +6,6 @@ avise is a coordination layer for parallel AI coding agents: each agent declares
 what it is about to change before it changes it, and a colliding declaration is
 refused pre-write instead of being discovered at merge.
 
-![avise refusing a colliding write](docs/demo.gif)
-
-<!--
-TODO: record docs/demo.gif. A 20-second clip goes here: two agents in two
-worktrees, the second one declaring a REPLACE over a scope the first already
-holds, and the block appearing in its terminal. No narration, no title card --
-the refusal is the whole story and it has to be legible at this size.
--->
-
 ```bash
 npm install -g --allow-scripts=better-sqlite3 avise
 ```
