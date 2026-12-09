@@ -7,7 +7,7 @@ what it is about to change before it changes it, and a colliding declaration is
 refused pre-write instead of being discovered at merge.
 
 ```bash
-npm install -g --allow-scripts=better-sqlite3 avise
+npm install -g --allow-scripts=better-sqlite3 @avise/cli
 ```
 
 ```
@@ -322,7 +322,7 @@ opens the ledger then fails with `Could not locate the bindings file` — `avise
 init` first. Hence the flag in the install command above:
 
 ```bash
-npm install -g --allow-scripts=better-sqlite3 avise
+npm install -g --allow-scripts=better-sqlite3 @avise/cli
 ```
 
 To stop deciding per install:
