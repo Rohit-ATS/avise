@@ -1,9 +1,9 @@
 {
   "name": "@avise/cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -28,10 +28,10 @@
     "test": "npm run build && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
-    "@avise/core": "0.1.0",
-    "@avise/ledger": "0.1.0",
-    "@avise/server": "0.1.0",
-    "@avise/hooks": "0.1.0"
+    "@avise/core": "0.1.1",
+    "@avise/ledger": "0.1.1",
+    "@avise/server": "0.1.1",
+    "@avise/hooks": "0.1.1"
   },
   "license": "Apache-2.0",
   "repository": {
