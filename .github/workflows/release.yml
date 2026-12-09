@@ -151,9 +151,11 @@ jobs:
           echo "--- what the registry says to that token, per package ---"
           for pkg in @avise/core @avise/ledger @avise/server @avise/cli @avise/hooks; do
             enc=$(printf %s "$pkg" | sed "s|/|%2f|")
+            # The endpoint takes the id token as a bearer credential. Sending it
+            # in a JSON body instead earns a 400 saying the Authorization header
+            # is required, which looks like a config problem and is not one.
             code=$(curl -sS -o /tmp/body -w "%{http_code}" -X POST \
-                     -H "Content-Type: application/json" \
-                     -d "{\"id_token\":\"$tok\"}" \
+                     -H "Authorization: Bearer $tok" \
                      "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/$enc")
             printf "  %-16s HTTP %s  " "$pkg" "$code"
             # Print the body, but never a token the exchange might return.
