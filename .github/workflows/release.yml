@@ -91,6 +91,38 @@ jobs:
           [ "$fail" = 0 ] || exit 1
           echo "all five packages and the workspace root are $tag"
 
+      # setup-node, given registry-url, writes an .npmrc containing
+      #   //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+      # and exports a placeholder NODE_AUTH_TOKEN to every later step. There is
+      # no token behind it -- see the header of this file -- but npm does not
+      # know that: it sees auth already configured, skips the OIDC exchange
+      # entirely, and publishes unauthenticated. The registry then answers
+      #   404 Not Found - PUT https://registry.npmjs.org/@avise%2fcli
+      # which reads like a missing package and is really a rejected publish.
+      # That is actions/setup-node#1551, and it is what made the v0.1.1 tag
+      # fail on 2026-12-09 with trusted publishing correctly configured.
+      #
+      # Deleting the line is what re-enables OIDC. Asserting it was there first
+      # matters: if a future setup-node stops writing it, this step must fail
+      # loudly rather than silently stop being necessary.
+      - name: Drop the placeholder _authToken so npm performs the OIDC exchange
+        run: |
+          npmrc="${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}"
+          if [ ! -f "$npmrc" ]; then
+            echo "::error::expected setup-node to have written $npmrc"
+            exit 1
+          fi
+          if ! grep -q "_authToken" "$npmrc"; then
+            echo "::error::no _authToken line in $npmrc -- setup-node changed; re-check actions/setup-node#1551 before removing this step"
+            exit 1
+          fi
+          grep -v "_authToken" "$npmrc" > "$npmrc.stripped"
+          mv "$npmrc.stripped" "$npmrc"
+          echo "::notice::placeholder _authToken removed; npm will use OIDC"
+          # Print the file: it is safe, because the only thing in it that could
+          # have been a secret is the line just removed.
+          cat "$npmrc"
+
       - name: Publish with provenance
         if: github.event_name == 'push'
         run: npm publish --workspaces --provenance --access public
