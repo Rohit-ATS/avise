@@ -8,3 +8,6 @@ dist/
 logs/
 __pycache__/
 .DS_Store
+
+# Launch drafts: written for review, never shipped.
+.launch/
