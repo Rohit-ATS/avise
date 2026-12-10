@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
 import { init, renderInit } from './init.js';
-import { parseRelayUrl, runMcpRelay } from './mcp.js';
+import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { checkRelay } from './relay-doctor.js';
 
 const USAGE = `avise — coordination for parallel AI coding agents
@@ -18,7 +18,8 @@ Usage:
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
   avise arbitrate <conflict-id> --allow | --deny [--note <text>]
   avise doctor [--relay <url> --token <tok>] check the install, and say how to fix it
-  avise mcp --relay <url> --token <tok>      serve MCP over stdio via a relay
+  avise mcp [--db <path>]                    serve MCP over stdio, local ledger
+  avise mcp --relay <url> --token <tok>      the same, proxied to a relay
 
 Options:
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
@@ -31,11 +32,17 @@ Options:
 Two agents must share one ledger to see each other. In separate git worktrees
 that means passing the same --db to each, since each worktree has its own root.
 
-Across machines they share a relay instead. "avise mcp" is for agents whose
-MCP client cannot speak the HTTP transport: it serves MCP over stdio and
-proxies every call to the relay, keeping no ledger and no cache of its own. If
-the relay cannot be reached, its tools refuse — they never report "clear",
-because a write must not be approved by a referee that was not consulted.
+"avise mcp" is the MCP server. With no --relay it serves this repository's
+own ledger over stdio, which is what an agent on one machine needs; that is
+the command to put in an MCP client's config, and "avise init" writes it for
+the agents it finds.
+
+Across machines agents share a relay instead. "avise mcp --relay" serves the
+same tools over the same stdio, but proxies every call to the relay and keeps
+no ledger and no cache of its own — for agents whose MCP client cannot speak
+the HTTP transport. If the relay cannot be reached, its tools refuse — they
+never report "clear", because a write must not be approved by a referee that
+was not consulted.
 `;
 
 /**
@@ -234,11 +241,21 @@ switch (command) {
   }
 
   case 'mcp': {
+    // No --relay is the single-machine case, not a mistake: serve this
+    // repository's own ledger. Requiring a relay here meant `avise mcp`
+    // failed outright, and sent someone coordinating two agents on one
+    // laptop off to stand up a server they do not need.
     if (values.relay === undefined) {
-      fail(
-        'mcp needs --relay <url>',
-        'avise mcp --relay http://relay.internal:7391 --token <join-token>',
-      );
+      if (values.token !== undefined) {
+        fail(
+          '--token has no meaning without --relay',
+          'The token authenticates the network hop to a relay. Local stdio ' +
+            'carries no credential: the process boundary is the credential.',
+        );
+      }
+      // Never `emit`: stdout belongs to the MCP protocol from here on.
+      await runMcpLocal(dbOpt);
+      break;
     }
     const relay = parseRelayUrl(values.relay);
     if ('error' in relay) fail(relay.error, relay.hint);
