@@ -239,10 +239,25 @@ export function pad(text: string, width: number, align: 'left' | 'right' = 'left
  * Truncates from the left for paths, because the distinguishing part of
  * `/a/very/long/path/to/pay.ts` is the end, and a list of paths all cut to
  * their shared prefix tells the reader nothing.
+ *
+ * `mark` is a parameter because a hardcoded U+2026 is a replacement box on
+ * a console without Unicode -- and the cells that get truncated are the long
+ * ones, so the damage lands on the most informative column. Its width is
+ * measured rather than assumed to be 1, so an ASCII "..." still fits.
  */
-export function truncate(text: string, width: number, from: 'end' | 'start' = 'end'): string {
+export function truncate(
+  text: string,
+  width: number,
+  from: 'end' | 'start' = 'end',
+  mark = '…',
+): string {
   if (displayWidth(text) <= width) return text;
-  if (width <= 1) return width <= 0 ? '' : '…';
+  const markWidth = displayWidth(mark);
+  if (width <= markWidth) {
+    // No room for both a mark and a character: give back as much of the mark
+    // as fits, so the cell still reads as cut rather than as a short value.
+    return width <= 0 ? '' : mark.slice(0, width);
+  }
 
   // Escape sequences are carried through rather than stripped. Cutting them
   // out would drop the colour from exactly the cells long enough to need
@@ -251,7 +266,7 @@ export function truncate(text: string, width: number, from: 'end' | 'start' = 'e
   // any styling was kept, so a cut mid-sequence cannot leak colour onto the
   // rest of the line.
   const tokens = tokenize(text);
-  const budget = width - 1;
+  const budget = width - markWidth;
   let out = '';
   let used = 0;
   let styled = false;
@@ -283,13 +298,13 @@ export function truncate(text: string, width: number, from: 'end' | 'start' = 'e
       head = tok.text + head;
       used += w;
     }
-    return `…${head}${styled ? '\u001b[0m' : ''}`;
+    return `${mark}${head}${styled ? '\u001b[0m' : ''}`;
   }
 
   for (const tok of tokens) {
     if (!take(tok)) break;
   }
-  return `${out}…${styled ? '\u001b[0m' : ''}`;
+  return `${out}${mark}${styled ? '\u001b[0m' : ''}`;
 }
 
 interface Token {

@@ -33,6 +33,7 @@ export interface Glyphs {
   readonly partial: readonly string[];
   readonly empty: string;
   readonly spinner: readonly string[];
+  readonly ellipsis: string;
 }
 
 const UNICODE: Glyphs = Object.freeze({
@@ -57,6 +58,7 @@ const UNICODE: Glyphs = Object.freeze({
   partial: Object.freeze(['', '▏', '▎', '▍', '▌', '▋', '▊', '▉']),
   empty: '░',
   spinner: Object.freeze(['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']),
+  ellipsis: '…',
 });
 
 const ASCII: Glyphs = Object.freeze({
@@ -81,6 +83,7 @@ const ASCII: Glyphs = Object.freeze({
   partial: Object.freeze(['']),
   empty: '.',
   spinner: Object.freeze(['|', '/', '-', '\\']),
+  ellipsis: '...',
 });
 
 /**
@@ -149,6 +152,15 @@ export class Ui {
   }
 
   /** A full-width horizontal rule, optionally with a title set into it. */
+  /**
+   * Shorten text for this terminal, with an ellipsis it can actually draw.
+   * Every renderer should cut through here rather than calling 
+   * directly, so no screen mixes a Unicode mark into an ASCII frame.
+   */
+  cut(text: string, width: number, from: 'end' | 'start' = 'end'): string {
+    return truncate(text, width, from, this.g.ellipsis);
+  }
+
   rule(title?: string): string {
     const w = this.width;
     if (title === undefined || title === '') {
@@ -294,10 +306,15 @@ export class Ui {
     const line = (cells: readonly string[], styler: (s: string) => string): string => {
       const parts = cells.map((c, i) => {
         const w = widths[i] as number;
-        const cut = truncate(c, w, opts.truncateFrom?.[i] ?? 'end');
+        const cut = this.cut(c, w, opts.truncateFrom?.[i] ?? 'end');
         return pad(styler(cut), w, opts.align?.[i] ?? 'left');
       });
-      return ' '.repeat(indent) + parts.join(' '.repeat(gap)).trimEnd();
+      // Final guarantee. The shrink loop above refuses to take a column
+      // below six columns, so a table with many columns in a narrow
+      // terminal can still come out over width; a row one column too wide
+      // wraps and shifts every row below it.
+      const row = ' '.repeat(indent) + parts.join(' '.repeat(gap)).trimEnd();
+      return this.cut(row, this.width);
     };
 
     const out = [line(headers, (s) => this.paint.fg(s, this.theme.muted, { bold: true }))];

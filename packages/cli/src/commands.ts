@@ -386,6 +386,7 @@ export function doctor(
   ledger: Ledger | null,
   ledgerError: string | null,
   opts: DoctorOptions = {},
+  u: Ui = plainUi(),
 ): CommandOutput {
   const cwd = opts.cwd ?? process.cwd();
   const paths = resolvePaths({ cwd, ...(opts.db !== undefined ? { db: opts.db } : {}) });
@@ -567,21 +568,28 @@ export function doctor(
   const errors = found.filter((f) => f.level === 'error');
   const warnings = found.filter((f) => f.level === 'warn');
 
-  const lines: string[] = ['avise doctor', ''];
+  // The marks keep their exact plain-text spelling and width: the Ui only
+  // wraps them in colour, which is the identity when colour is off, so a pipe
+  // or a log sees the same bytes it always did.
+  const lines: string[] = [u.brand('avise doctor'), ''];
   for (const f of found) {
-    const mark = f.level === 'ok' ? '  ok   ' : f.level === 'warn' ? '  warn ' : '  ERROR';
+    const mark =
+      f.level === 'ok'
+        ? u.ok('  ok   ')
+        : f.level === 'warn'
+          ? u.warn('  warn ')
+          : u.danger('  ERROR');
     lines.push(`${mark} ${f.what}`);
-    if (f.fix) lines.push(`         fix: ${f.fix}`);
+    if (f.fix) lines.push(`         ${u.muted('fix:')} ${f.fix}`);
   }
   lines.push('');
   if (errors.length === 0 && warnings.length === 0) {
-    lines.push('  All good.');
+    lines.push(`  ${u.ok('All good.')}`);
   } else {
-    lines.push(
-      `  ${errors.length} error${errors.length === 1 ? '' : 's'}, ${warnings.length} warning${warnings.length === 1 ? '' : 's'}.`,
-    );
+    const summary = `${errors.length} error${errors.length === 1 ? '' : 's'}, ${warnings.length} warning${warnings.length === 1 ? '' : 's'}.`;
+    lines.push(`  ${errors.length > 0 ? u.danger(summary) : u.warn(summary)}`);
     if (errors.length === 0) {
-      lines.push('  Warnings do not stop avise working.');
+      lines.push(`  ${u.muted('Warnings do not stop avise working.')}`);
     }
   }
 
