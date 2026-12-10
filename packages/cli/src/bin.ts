@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { arbitrate, doctor, guard, missionSet, missionShow, status } from './commands.js';
 import { init, renderInit } from './init.js';
 import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
+import { ui } from './ui/index.js';
 import { checkRelay } from './relay-doctor.js';
 
 const USAGE = `avise — coordination for parallel AI coding agents
@@ -171,7 +172,7 @@ switch (command) {
   }
 
   case 'status':
-    emit(withLedger((ledger) => status(ledger)));
+    emit(withLedger((ledger) => status(ledger, Date.now(), ui())));
     break;
 
   case 'mission': {
