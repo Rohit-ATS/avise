@@ -139,13 +139,10 @@ function packAll(tmp) {
   return tarballs.map((f) => join(tmp, f));
 }
 
-// tar is invoked from inside the tarball's own directory with a bare filename.
-// GNU tar reads an argument containing a colon as host:path, so a Windows
-// absolute path like C:\tmp\x.tgz becomes an attempt to reach a host called
-// "C". --force-local covers the same ground; doing both means the check does
-// not depend on which tar happens to be on PATH.
+// tar is invoked from inside the tarball's own directory with a bare filename,
+// so GNU tar cannot misread a Windows drive prefix as host:path.
 function tarList(tgz) {
-  const res = spawnSync('tar', ['--force-local', '-tzf', base(tgz)], {
+  const res = spawnSync('tar', ['-tzf', base(tgz)], {
     cwd: dirname(tgz),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -157,7 +154,7 @@ function tarList(tgz) {
 }
 
 function tarRead(tgz, member) {
-  const res = spawnSync('tar', ['--force-local', '-xzOf', base(tgz), member], {
+  const res = spawnSync('tar', ['-xzOf', base(tgz), member], {
     cwd: dirname(tgz),
     encoding: 'buffer',
     maxBuffer: 64 * 1024 * 1024,
