@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@avise/core": "0.1.1",
+    "@avise/dash": "0.1.1",
     "@avise/ledger": "0.1.1",
     "@avise/server": "0.1.1",
     "@avise/hooks": "0.1.1"

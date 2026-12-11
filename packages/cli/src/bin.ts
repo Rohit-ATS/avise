@@ -11,6 +11,7 @@ import { checkRelay } from './relay-doctor.js';
 import { runWatch } from './watch.js';
 import { describeAvailable } from './agents/fleet.js';
 import { describeTrust, isTrust, TRUST_LEVELS, type Trust } from './agents/recipes.js';
+import { dashBanner, dashJson, openInBrowser, parsePort, untilInterrupted } from './dash.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -20,6 +21,7 @@ Usage:
   avise init [--strict] [--db <path>]        detect agents, wire up MCP, write AVISE.md
   avise status                               agents, held scopes, open conflicts
   avise watch [--theme <name>] [--for <s>]   the same, live and redrawing
+  avise dash [--port <n>] [--open]           the same in a browser, on loopback
   avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
   avise agents                               which agent CLIs avise can launch
   avise mission show                         print the current mission
@@ -33,6 +35,11 @@ Usage:
 Options:
   --theme <name> aurora, midnight, ember, daylight or clarity. Also $AVISE_THEME.
   --for <secs>  close "avise watch" after this long. For demos and CI.
+  --port <n>    the port "avise dash" listens on. Default 7390; 0 picks a free
+                one. It binds 127.0.0.1 and refuses any other host.
+  --open        have "avise dash" open your browser too.
+  --json        have "avise dash" print one line of JSON instead of a banner,
+                for a program that starts it. Includes the token.
   --with <id>   which agent "avise run" launches: claude or codex. Default: the
                 first one found on PATH. "avise agents" lists them.
   --cmd <cmd>   launch this command instead of a known agent. It gets the prompt
@@ -145,6 +152,9 @@ try {
       cmd: { type: 'string' },
       trust: { type: 'string' },
       model: { type: 'string' },
+      port: { type: 'string' },
+      open: { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
       version: { type: 'boolean', short: 'v', default: false },
     },
@@ -310,6 +320,75 @@ switch (command) {
       watchLedger.close();
     }
     process.exit(0);
+    break;
+  }
+
+  case 'dash': {
+    if (positionals.length > 1) {
+      fail(
+        `dash takes no arguments, but got "${positionals.slice(1).join(' ')}"`,
+        'avise dash --port 7390 --open',
+      );
+    }
+    const port = parsePort(values.port);
+    if ('error' in port) {
+      fail(port.error, 'Use --port 0 to let the operating system pick a free one.');
+    }
+
+    // Imported here rather than at the top so that `avise status` on a broken
+    // install does not fail on a dashboard it was never going to open.
+    const { openDash } = await import('@avise/dash');
+
+    let handle;
+    try {
+      handle = await openDash({ ...dbOpt, port: port.port });
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      if (e.code === 'EADDRINUSE') {
+        fail(
+          `port ${port.port} is already in use`,
+          'Another avise dash may already be running. Use --port <n>, or --port 0 for any free port.',
+        );
+      }
+      if (e.code === 'EACCES') {
+        fail(
+          `this user may not bind port ${port.port}`,
+          'Ports below 1024 need privileges. Pick a higher one with --port <n>.',
+        );
+      }
+      fail(`could not start the dashboard: ${e.message}`);
+    }
+
+    if (values.json === true) {
+      // One line, for a program. The VS Code extension reads exactly this.
+      process.stdout.write(
+        `${dashJson({
+          url: handle.url,
+          port: handle.port,
+          token: handle.token,
+          repoRoot: handle.repoRoot,
+          dbPath: handle.dbPath,
+        })}\n`,
+      );
+    } else {
+      const opened = values.open === true ? openInBrowser(handle.url) : false;
+      process.stdout.write(
+        `${dashBanner(ui(), {
+          url: handle.url,
+          port: handle.port,
+          repoRoot: handle.repoRoot,
+          dbPath: handle.dbPath,
+          opened,
+        }).join('\n')}\n`,
+      );
+    }
+
+    await untilInterrupted();
+    // Closes the server, ends every open stream, and closes the ledger. The
+    // last one matters on Windows, where an open SQLite handle keeps a file
+    // lock on .avise/ledger.db after the process looks finished.
+    await handle.close();
+    process.stdout.write(`${ui().muted('  dashboard stopped.')}\n`);
     break;
   }
 

@@ -226,6 +226,60 @@ Nothing outside the supervisor can do that. A terminal multiplexer can show
 you several agents; it cannot tell you that one of them is dead and holding
 `packages/api/src/routes.ts`.
 
+## Four surfaces, one ledger
+
+The same ledger, wherever you already are. None of these is a second source of
+truth: they all read one projection, so the editor cannot say `clear` while the
+terminal says `blocked`.
+
+| | |
+|---|---|
+| `avise status` | prints once and exits. For scripts and CI. |
+| `avise watch` | the live terminal board, with a creature per agent. |
+| `avise dash` | the same in a browser, on loopback. |
+| VS Code | the Fleet panel, plus a badge on every held file in the Explorer. |
+
+### The dashboard
+
+```
+avise dash --open
+```
+
+It shows conflicts needing attention first, then every agent, then every held
+scope with its lease counting down, then the activity feed and the mission. A
+conflict can be resolved from the page; what you write is recorded verbatim and
+shown to both agents.
+
+It does not leave your machine, and that is worth being precise about, because
+the ledger names files, branches and intent summaries:
+
+- binds `127.0.0.1`, never the wildcard;
+- **refuses any request not addressed to a loopback host** — the defence
+  against DNS rebinding, where a page you are visiting resolves its own domain
+  to `127.0.0.1` so your browser treats the dashboard as same-origin with it.
+  An origin check cannot catch that, because the origin really is theirs;
+- requires a token, in a header rather than a cookie, because a cookie rides
+  along with forged cross-site requests;
+- sends no CORS header, and makes no outbound request of any kind.
+
+The link `avise dash` prints contains the token. Treat it like a password.
+
+### VS Code
+
+```
+npm run package -w avise-vscode
+code --install-extension packages/vscode/avise-vscode.vsix
+```
+
+The panel is the dashboard's content in the sidebar. The part that only an
+editor can do is the Explorer: files another agent holds are badged with the
+operation they declared — `MO` for `MODIFY`, `!!` for blocked — with the holder
+and their intent on hover. The claim is next to the file, at the moment you are
+about to open it.
+
+It talks to `avise dash` over loopback rather than opening the ledger itself:
+the ledger needs Node 22.5+ and the editor picks its own Node, not yours.
+
 ## The loop an agent follows
 
 1. `register_agent` once, at the start.
@@ -349,7 +403,9 @@ Running one for a team, how agents join, and a worked two-host example:
 | `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
 | `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
-| `packages/cli` | `avise init / status / watch / run / agents / guard / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
+| `packages/cli` | `avise init / status / watch / dash / run / agents / guard / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
+| `packages/dash` | the loopback web dashboard: a pure projection of the ledger, and a hardened `node:http` server for it. No framework, no bundler. |
+| `packages/vscode` | the VS Code extension. Fleet panel, status bar, and Explorer badges on held files. Not published to npm; packaged as a `.vsix`. |
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |
 
 Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).
