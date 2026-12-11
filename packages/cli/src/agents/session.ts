@@ -32,7 +32,7 @@ import { randomUUID } from 'node:crypto';
 
 import { LineAssembler, Transcript, type LineKind } from './lines.js';
 import type { AgentEvent } from './protocol.js';
-import { spawnShape, type Recipe, type Trust } from './recipes.js';
+import { spawnShape, type Auth, type Recipe, type Trust } from './recipes.js';
 
 /**
  * What a session is doing, as a supervisor would describe it.
@@ -70,6 +70,8 @@ export interface SessionOptions {
   readonly recipe: Recipe;
   readonly bin: string;
   readonly trust: Trust;
+  /** Which credential the agent authenticates with. */
+  readonly auth: Auth;
   readonly model: string | null;
   readonly cwd: string;
   readonly mcpConfig: string | null;
@@ -80,6 +82,31 @@ export interface SessionOptions {
   readonly transcriptSize?: number;
   /** Injectable for tests: a session's whole side effect is this call. */
   readonly spawnFn?: typeof spawn;
+}
+
+/**
+ * Applies a launch plan's env overlay, where a null value removes a variable.
+ *
+ * `LaunchPlan.env` has documented "a null value unsets" since it was written,
+ * and a plain `{ ...process.env, ...plan.env }` does not do that — it would
+ * hand the child the *string* for the value, or an own property set to
+ * undefined. `--auth subscription` depends on genuine removal: Claude Code
+ * reads `ANTHROPIC_API_KEY` as present-and-empty and still prefers it over a
+ * subscription login, so setting it to '' is not the same thing as unsetting
+ * it and would leave the flag doing nothing.
+ *
+ * Exported for the test that proves the key is gone rather than blanked.
+ */
+export function mergeEnv(
+  base: NodeJS.ProcessEnv,
+  overlay: Readonly<Record<string, string | null>>,
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...base };
+  for (const [key, value] of Object.entries(overlay)) {
+    if (value === null) delete out[key];
+    else out[key] = value;
+  }
+  return out;
 }
 
 const LINE_KIND: Record<AgentEvent['kind'], LineKind> = {
@@ -98,6 +125,7 @@ export class Session {
   readonly name: string;
   readonly recipe: Recipe;
   readonly trust: Trust;
+  readonly auth: Auth;
   readonly model: string | null;
   readonly cwd: string;
   readonly transcript: Transcript;
@@ -126,6 +154,7 @@ export class Session {
     this.name = opts.name;
     this.recipe = opts.recipe;
     this.trust = opts.trust;
+    this.auth = opts.auth;
     this.model = opts.model;
     this.cwd = opts.cwd;
     this.conversationId = randomUUID();
@@ -240,6 +269,7 @@ export class Session {
       // start.
       resume: this.recipe.resumable && this.#everRan,
       trust: this.trust,
+      auth: this.auth,
       model: this.model,
       cwd: this.cwd,
       agentName: this.name,
@@ -255,7 +285,7 @@ export class Session {
     try {
       child = this.#spawn(shape.command, shape.args, {
         cwd: this.cwd,
-        env: { ...process.env, ...plan.env },
+        env: mergeEnv(process.env, plan.env),
         stdio: ['pipe', 'pipe', 'pipe'],
         // Its own process group on POSIX, so a hung turn can be killed along
         // with whatever it spawned. An agent's child compiler outliving the

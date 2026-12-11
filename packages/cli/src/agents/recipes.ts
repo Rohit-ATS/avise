@@ -55,12 +55,82 @@ export function describeTrust(t: Trust): string {
   }
 }
 
+/**
+ * Which credential a launched agent should authenticate with.
+ *
+ * This exists because of a precedence rule nobody expects. Every agent CLI
+ * here can be logged in two ways — an interactive subscription login, or an
+ * API key in the environment — and when both are present the environment
+ * wins. Claude Code is explicit about it: with `-p`, which is how avise runs
+ * it, "this key is used instead of your Claude Pro, Max, Ultra, Team, or
+ * Enterprise subscription even if you are logged in", with no prompt.
+ *
+ * So a stale `ANTHROPIC_API_KEY` left in a shell profile from some other
+ * project does not fail loudly. It silently bills the developer's API account
+ * for work their subscription already covers, and if the key is expired or
+ * belongs to a disabled org, every agent avise launches dies on "Invalid API
+ * key" while `claude` in the same terminal works fine. That gap — works by
+ * hand, fails under avise — is the thing this setting closes.
+ *
+ * `inherit` is the default because avise does not get to quietly move
+ * somebody's billing or break a deliberate API-key setup. But inheriting
+ * silently is just as bad, so `authWarning` exists to say so.
+ */
+export type Auth = 'inherit' | 'subscription';
+
+export const AUTH_MODES: readonly Auth[] = Object.freeze(['inherit', 'subscription']);
+
+export function isAuth(v: string): v is Auth {
+  return (AUTH_MODES as readonly string[]).includes(v);
+}
+
+export function describeAuth(a: Auth): string {
+  switch (a) {
+    case 'inherit':
+      return 'use whatever credential the environment already selects';
+    case 'subscription':
+      return "ignore API keys in the environment and use the agent's own login";
+  }
+}
+
+/**
+ * How to make one agent CLI prefer its own login.
+ *
+ * `overrides` is ordered by the vendor's documented precedence, highest
+ * first, because that order is the only reason the list is longer than one
+ * entry: unsetting `ANTHROPIC_API_KEY` alone is not enough when
+ * `ANTHROPIC_AUTH_TOKEN` or a cloud-provider switch outranks it, and a
+ * half-done job here looks exactly like a bug in the agent.
+ *
+ * `preserve` is the part that is easy to get wrong in the other direction.
+ * `CLAUDE_CODE_OAUTH_TOKEN` reads like a thing to strip and is the opposite:
+ * it is a subscription credential, produced by `claude setup-token` for
+ * exactly this non-interactive case. Stripping it would break the one setup
+ * that already does what this flag is for.
+ */
+export interface SubscriptionLogin {
+  /** Vars that outrank the agent's own login. Unset in `subscription` mode. */
+  readonly overrides: readonly string[];
+  /** Vars that ARE a subscription credential. Never unset. */
+  readonly preserve: readonly string[];
+  /** How a human logs this agent in, for when avise has to explain itself. */
+  readonly loginHint: string;
+  /**
+   * A credential source avise cannot reach from the environment.
+   *
+   * Claude Code's `apiKeyHelper` is a settings-file script, so no amount of
+   * env manipulation disables it. Saying so is better than claiming a
+   * guarantee this flag cannot make.
+   */
+  readonly blindSpot: string | null;
+}
+
 export interface LaunchPlan {
   /** The executable to spawn. Already resolved to an absolute path. */
   readonly bin: string;
   readonly argv: readonly string[];
   /** Overlaid on `process.env`; a null value unsets. */
-  readonly env: Readonly<Record<string, string>>;
+  readonly env: Readonly<Record<string, string | null>>;
   /** The prompt, delivered on stdin and closed. */
   readonly stdin: string;
   readonly adapter: Adapter;
@@ -73,6 +143,8 @@ export interface TurnRequest {
   /** False for the first turn of a session, true for every turn after. */
   readonly resume: boolean;
   readonly trust: Trust;
+  /** Which credential the agent should authenticate with. */
+  readonly auth: Auth;
   readonly model: string | null;
   readonly cwd: string;
   /** Put in the child's environment so the agent can name itself to avise. */
@@ -102,8 +174,116 @@ export interface Recipe {
   readonly reportsTurns: boolean;
   /** One line on what avise will and will not get from it. */
   readonly fidelity: string;
+  /**
+   * How to make this agent prefer its own login, or null if avise does not
+   * know. Null means `--auth subscription` is refused for this agent rather
+   * than silently doing nothing, which is the only honest option: a flag that
+   * claims to change the credential and does not is worse than no flag.
+   */
+  readonly subscriptionLogin: SubscriptionLogin | null;
   plan(bin: string, req: TurnRequest): LaunchPlan;
 }
+
+/**
+ * The env overlay that forces a recipe's own login.
+ *
+ * Returns the override vars mapped to null — `session.ts` deletes those keys
+ * rather than passing the string "null", which is the whole reason
+ * `LaunchPlan.env` admits null at all.
+ *
+ * In `inherit` mode this is empty, so the plain-text path and every existing
+ * launch are byte-identical to before this flag existed.
+ */
+export function authOverlay(
+  login: SubscriptionLogin | null,
+  auth: Auth,
+): Readonly<Record<string, null>> {
+  if (auth !== 'subscription' || login === null) return {};
+  const out: Record<string, null> = {};
+  for (const key of login.overrides) out[key] = null;
+  return out;
+}
+
+/**
+ * Which credential-overriding vars are actually set right now.
+ *
+ * Diagnostics only, and deliberately reporting names rather than values: the
+ * point is to tell a developer *which* variable is quietly outranking their
+ * subscription, and an API key must never reach a log or a terminal.
+ */
+export function overridingAuthVars(
+  recipe: Recipe,
+  env: NodeJS.ProcessEnv = process.env,
+): readonly string[] {
+  const login = recipe.subscriptionLogin;
+  if (login === null) return [];
+  return login.overrides.filter((k) => {
+    const v = env[k];
+    return v !== undefined && v !== '';
+  });
+}
+
+/**
+ * The warning shown when an agent is about to ignore the developer's login.
+ *
+ * Null when there is nothing to say, so the caller prints nothing rather than
+ * an empty reassurance on every launch.
+ */
+export function authWarning(
+  recipe: Recipe,
+  auth: Auth,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (auth === 'subscription') return null;
+  const set = overridingAuthVars(recipe, env);
+  if (set.length === 0) return null;
+  const names = set.join(', ');
+  const plural = set.length === 1 ? 'is' : 'are';
+  return (
+    `${names} ${plural} set, so ${recipe.label} will use ${set.length === 1 ? 'it' : 'them'} ` +
+    `instead of your subscription login — and will bill it. ` +
+    `Pass --auth subscription to ignore ${set.length === 1 ? 'it' : 'them'} for this run.`
+  );
+}
+
+/**
+ * Claude Code's documented authentication precedence, highest first.
+ *
+ * Taken from the vendor's own ordering rather than inferred, because the
+ * order is load-bearing: `ANTHROPIC_AUTH_TOKEN` outranks `ANTHROPIC_API_KEY`,
+ * and the cloud-provider switches outrank both, so unsetting only the obvious
+ * one leaves the subscription still ignored.
+ */
+const CLAUDE_SUBSCRIPTION_LOGIN: SubscriptionLogin = Object.freeze({
+  overrides: Object.freeze([
+    // Rank 1: a provider switch reroutes auth entirely.
+    'CLAUDE_CODE_USE_BEDROCK',
+    'CLAUDE_CODE_USE_VERTEX',
+    'CLAUDE_CODE_USE_FOUNDRY',
+    // Rank 2 and 3.
+    'ANTHROPIC_AUTH_TOKEN',
+    'ANTHROPIC_API_KEY',
+    // Rank 6: a named profile or a federation pair also outranks /login.
+    'ANTHROPIC_PROFILE',
+    'ANTHROPIC_FEDERATION_RULE_ID',
+    'ANTHROPIC_ORGANIZATION_ID',
+  ]),
+  // Rank 5, and a subscription credential rather than a key: this is what
+  // `claude setup-token` mints for non-interactive use, so it is the correct
+  // way to do what this flag does, and stripping it would break it.
+  preserve: Object.freeze(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN']),
+  loginHint: 'run `claude /login`, or `claude setup-token` for a headless credential',
+  blindSpot:
+    'the apiKeyHelper setting is a script in Claude Code’s own settings file, ' +
+    'not an environment variable, so avise cannot disable it from here',
+});
+
+const CODEX_SUBSCRIPTION_LOGIN: SubscriptionLogin = Object.freeze({
+  overrides: Object.freeze(['OPENAI_API_KEY']),
+  preserve: Object.freeze([]),
+  loginHint: 'run `codex login`',
+  blindSpot: null,
+});
 
 /** Characters allowed in a value that will be passed as a bare argument. */
 const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
@@ -166,6 +346,7 @@ export const CLAUDE_RECIPE: Recipe = {
   resumable: true,
   reportsTurns: true,
   fidelity: 'full: tool calls, costs and turn boundaries',
+  subscriptionLogin: CLAUDE_SUBSCRIPTION_LOGIN,
   plan(bin, req) {
     const argv: string[] = ['-p', '--output-format', 'stream-json', '--verbose'];
     // `--verbose` is not optional: without it `stream-json` emits only the
@@ -213,6 +394,7 @@ export const CLAUDE_RECIPE: Recipe = {
         TERM: 'dumb',
         NO_COLOR: '1',
         FORCE_COLOR: '0',
+        ...authOverlay(CLAUDE_SUBSCRIPTION_LOGIN, req.auth),
       },
       stdin: req.prompt,
       adapter: claudeAdapter,
@@ -235,6 +417,7 @@ export const CODEX_RECIPE: Recipe = {
   // the first turn has to report one back before a second can continue it.
   resumable: true,
   fidelity: 'good: shell commands, patches and turn boundaries',
+  subscriptionLogin: CODEX_SUBSCRIPTION_LOGIN,
   plan(bin, req) {
     const argv: string[] = ['exec', '--json', '--skip-git-repo-check'];
     if (req.resume) argv.push('resume', req.sessionId);
@@ -255,6 +438,7 @@ export const CODEX_RECIPE: Recipe = {
         CI: '1',
         TERM: 'dumb',
         NO_COLOR: '1',
+        ...authOverlay(CODEX_SUBSCRIPTION_LOGIN, req.auth),
       },
       stdin: req.prompt,
       adapter: codexAdapter,
@@ -278,6 +462,11 @@ export function customRecipe(command: string, args: readonly string[] = []): Rec
     // No result event to wait for, so the exit is the turn boundary.
     reportsTurns: false,
     fidelity: 'plain: output verbatim, one turn per run',
+    // avise does not know what `--cmd my-agent` authenticates with, and
+    // guessing would mean unsetting variables that might be the only
+    // credential it has. `--auth subscription` is refused for a custom
+    // command rather than silently doing nothing to it.
+    subscriptionLogin: null,
     plan(bin, req) {
       return {
         bin,

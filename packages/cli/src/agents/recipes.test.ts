@@ -33,6 +33,7 @@ const req = (over: Partial<TurnRequest> = {}): TurnRequest => ({
   sessionId: '11111111-2222-3333-4444-555555555555',
   resume: false,
   trust: 'edits',
+  auth: 'inherit',
   model: null,
   cwd: '/repo',
   agentName: 'claude-abcd',

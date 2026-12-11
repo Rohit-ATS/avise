@@ -214,6 +214,57 @@ The prompt always travels to the agent over stdin, never in its command line.
 A prompt is attacker-shaped text, and on Windows an npm shim has to be
 launched through `cmd.exe` — over stdin there is no quoting to get wrong.
 
+### Use your subscription, not an API key
+
+If you pay for Claude Pro or Max, you want launched agents to use that, not an
+API key. By default they may not, and nothing on screen says so:
+
+```bash
+avise run "..." --auth subscription
+```
+
+The reason this flag has to exist is a precedence rule. Every agent CLI here
+can be logged in two ways — an interactive subscription login, or an API key
+in the environment — and **when both are present the environment wins.**
+Claude Code is explicit about it: with `-p`, which is how avise runs it, the
+key "is used instead of your Claude Pro, Max, Ultra, Team, or Enterprise
+subscription even if you are logged in", with no prompt.
+
+So an `ANTHROPIC_API_KEY` left in a shell profile from some other project does
+not fail loudly. It bills your API account for work your subscription already
+covers — and if that key is expired or belongs to a disabled org, every agent
+avise launches dies on `Invalid API key` while `claude` in the same terminal
+works fine. "Works by hand, fails under avise" is the symptom this closes.
+
+| mode | what a launched agent authenticates with |
+|---|---|
+| `inherit` | whatever the environment already selects. **Default.** |
+| `subscription` | the agent's own login; API keys in the environment are ignored |
+
+`inherit` stays the default because avise does not get to quietly move your
+billing or break a deliberate API-key setup. But inheriting *silently* is the
+actual problem, so avise names the variable that is winning — never its value —
+and the fix, at the moment it launches.
+
+Two details that are easy to get wrong, and that avise gets right:
+
+- **Unsetting `ANTHROPIC_API_KEY` alone is not enough.** `ANTHROPIC_AUTH_TOKEN`
+  and the cloud-provider switches outrank it, so avise clears the whole
+  documented precedence chain above your login. Clearing only the famous one
+  leaves the subscription just as ignored, and looks like a bug in avise.
+- **`CLAUDE_CODE_OAUTH_TOKEN` is kept.** It reads like a key and is the
+  opposite: it is what `claude setup-token` mints for exactly this
+  non-interactive case. It is the *right* way to run a subscription headlessly,
+  and stripping it would break the one setup that already does what this flag
+  is for.
+
+One limit, stated rather than papered over: Claude Code's `apiKeyHelper` is a
+script in its own settings file, not an environment variable, so avise cannot
+disable it from here. And when you launch your own command with `--cmd`, avise refuses
+`--auth subscription` instead of guessing — it does not know which variables
+override your command's login, and unsetting a guess could remove the only
+credential it has.
+
 ### Why launching through avise is different
 
 Because avise started the process, it is the one thing that can see both the
