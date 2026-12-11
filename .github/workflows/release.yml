@@ -73,7 +73,7 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME#v}"
           fail=0
-          for d in core ledger server cli hooks; do
+          for d in core ledger server cli hooks dash; do
             got=$(node -p "require('./packages/$d/package.json').version")
             if [ "$got" != "$tag" ]; then
               echo "::error::packages/$d is $got but the tag says $tag"
@@ -82,14 +82,14 @@ jobs:
           done
           # The root is private and never published, but it carries a version
           # so npm sbom can build a purl for the tree root. Check it here so it
-          # cannot drift away from the five published packages unnoticed.
+          # cannot drift away from the six published packages unnoticed.
           root=$(node -p "require('./package.json').version")
           if [ "$root" != "$tag" ]; then
             echo "::error::the workspace root is $root but the tag says $tag"
             fail=1
           fi
           [ "$fail" = 0 ] || exit 1
-          echo "all five packages and the workspace root are $tag"
+          echo "all six packages and the workspace root are $tag"
 
       # setup-node, given registry-url, writes an .npmrc containing
       #   //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
@@ -149,7 +149,7 @@ jobs:
             | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const j=JSON.parse(d);for(const k of ['iss','aud','sub','repository','repository_owner','workflow_ref','job_workflow_ref','environment','ref','event_name'])console.log('  '+k+' = '+(j[k]===undefined?'(absent)':j[k]))})"
           echo
           echo "--- what the registry says to that token, per package ---"
-          for pkg in @avise/core @avise/ledger @avise/server @avise/cli @avise/hooks; do
+          for pkg in @avise/core @avise/ledger @avise/server @avise/cli @avise/hooks @avise/dash; do
             enc=$(printf %s "$pkg" | sed "s|/|%2f|")
             # The endpoint takes the id token as a bearer credential. Sending it
             # in a JSON body instead earns a 400 saying the Authorization header
