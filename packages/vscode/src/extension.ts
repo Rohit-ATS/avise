@@ -283,14 +283,43 @@ async function runAgent(): Promise<void> {
   );
   if (trust === undefined) return;
 
-  const cfg = settings();
   // A terminal rather than a child process, and that is on purpose: `avise
   // run` is a full-screen view with a keyboard, and reproducing its keys in a
   // webview would be a worse copy of something the user already has.
-  const term = vscode.window.createTerminal({ name: `avise: ${trust.label}`, cwd: root });
-  const quoted = prompt.trim().replace(/"/g, '\\"');
-  const db = cfg.db === '' ? '' : ` --db "${cfg.db}"`;
-  term.sendText(`${cfg.command} run "${quoted}" --trust ${trust.label}${db}`);
+  //
+  // But the prompt is free text, and it must never be concatenated into a
+  // command line. The first version of this did, escaping `"` and nothing
+  // else, which CodeQL caught: a prompt containing a backslash before a quote
+  // closes the string early and everything after it reaches the shell. Even
+  // without malice, a Windows path ending in `\` broke it. `shellPath` plus
+  // `shellArgs` hands argv straight to the process, so there is no shell to
+  // quote for and nothing to get wrong.
+  openAviseTerminal(`avise: ${trust.label}`, root, [
+    'run',
+    prompt.trim(),
+    '--trust',
+    trust.label,
+  ]);
+}
+
+/**
+ * Runs an avise subcommand in a terminal, with no shell between.
+ *
+ * Every terminal this extension opens goes through here. `shellArgs` is an
+ * array, so nothing is ever parsed as a command line: no quoting, no
+ * escaping, and no way for a prompt, a repository path or a settings value to
+ * become a second command.
+ */
+function openAviseTerminal(name: string, cwd: string, args: readonly string[]): void {
+  const cfg = settings();
+  const full = [...args];
+  if (cfg.db !== '') full.push('--db', cfg.db);
+  const term = vscode.window.createTerminal({
+    name,
+    cwd,
+    shellPath: cfg.command,
+    shellArgs: full,
+  });
   term.show();
 }
 
@@ -332,9 +361,7 @@ function showMission(): void {
 function initRepo(): void {
   const root = workspaceRoot();
   if (root === null) return;
-  const term = vscode.window.createTerminal({ name: 'avise init', cwd: root });
-  term.sendText(`${settings().command} init`);
-  term.show();
+  openAviseTerminal('avise init', root, ['init']);
 }
 
 // ----------------------------------------------------------------- lifecycle
@@ -365,9 +392,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('avise.watch', () => {
       const root = workspaceRoot();
       if (root === null) return;
-      const term = vscode.window.createTerminal({ name: 'avise watch', cwd: root });
-      term.sendText(`${settings().command} watch`);
-      term.show();
+      openAviseTerminal('avise watch', root, ['watch']);
     }),
     vscode.commands.registerCommand('avise.focus', () => {
       void vscode.commands.executeCommand('avise.board.focus');
