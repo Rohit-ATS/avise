@@ -8,12 +8,14 @@ import { init, renderInit } from './init.js';
 import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { ui } from './ui/index.js';
 import { checkRelay } from './relay-doctor.js';
+import { runWatch } from './watch.js';
 
 const USAGE = `avise — coordination for parallel AI coding agents
 
 Usage:
   avise init [--strict] [--db <path>]        detect agents, wire up MCP, write AVISE.md
   avise status                               agents, held scopes, open conflicts
+  avise watch [--theme <name>] [--for <s>]   the same, live and redrawing
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
@@ -23,6 +25,8 @@ Usage:
   avise mcp --relay <url> --token <tok>      the same, proxied to a relay
 
 Options:
+  --theme <name> aurora, midnight, ember, daylight or clarity. Also $AVISE_THEME.
+  --for <secs>  close "avise watch" after this long. For demos and CI.
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   --relay <url> coordinate through an "avise-server --http" relay instead of a
                 local ledger file. For "avise mcp" and "avise doctor".
@@ -110,6 +114,8 @@ try {
       constraint: { type: 'string', multiple: true },
       'non-goal': { type: 'string', multiple: true },
       author: { type: 'string' },
+      theme: { type: 'string' },
+      for: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
       version: { type: 'boolean', short: 'v', default: false },
     },
@@ -174,6 +180,35 @@ switch (command) {
   case 'status':
     emit(withLedger((ledger) => status(ledger, Date.now(), ui())));
     break;
+
+  case 'watch': {
+    const paths = resolvePaths({ ...dbOpt });
+    ensureDbDir(paths.dbPath);
+    let watchLedger: Ledger;
+    try {
+      watchLedger = openLedger(paths.dbPath);
+    } catch (err) {
+      fail(
+        `could not open the ledger at ${paths.dbPath}: ${(err as Error).message}`,
+        'Run `avise init` to create it, or `avise doctor` for a full check.',
+      );
+    }
+    const secs = values.for === undefined ? undefined : Number(values.for);
+    if (secs !== undefined && (!Number.isFinite(secs) || secs <= 0)) {
+      fail(`--for wants a number of seconds, not "${values.for}"`, 'Try --for 30.');
+    }
+    try {
+      await runWatch({
+        ledger: watchLedger,
+        ...(values.theme !== undefined ? { theme: values.theme } : {}),
+        ...(secs !== undefined ? { durationMs: secs * 1000 } : {}),
+      });
+    } finally {
+      watchLedger.close();
+    }
+    process.exit(0);
+    break;
+  }
 
   case 'mission': {
     const sub = positionals[1] ?? 'show';
@@ -290,7 +325,7 @@ switch (command) {
         );
       }
       const checks = await checkRelay({ url: relay.url, token });
-      emit(doctor(null, null, { ...dbOpt, relay: { url: relay.url, checks } }));
+      emit(doctor(null, null, { ...dbOpt, relay: { url: relay.url, checks } }, ui()));
       break;
     }
 
@@ -304,7 +339,7 @@ switch (command) {
       ledgerError = (err as Error).message;
     }
     try {
-      emit(doctor(ledger, ledgerError, { ...dbOpt }));
+      emit(doctor(ledger, ledgerError, { ...dbOpt }, ui()));
     } finally {
       ledger?.close();
     }

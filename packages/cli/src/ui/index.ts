@@ -39,6 +39,24 @@ export {
 
 export { Ui, type Glyphs } from './components.js';
 
+export { Screen, canRunLive, decodeKeys, type Key, type ScreenOptions } from './screen.js';
+
+export { bar, breathe, ellipsis, phase, spinner, sweep, type SpinnerStyle } from './anim.js';
+
+export {
+  deriveMood,
+  driftAt,
+  faceAt,
+  hashId,
+  moodColor,
+  moodLabel,
+  moodPeriod,
+  speciesFor,
+  speech,
+  type Mood,
+  type Species,
+} from './pets.js';
+
 import { PLAIN, stdoutCapabilities } from './capabilities.js';
 import { Ui } from './components.js';
 import { resolveTheme } from './theme.js';
