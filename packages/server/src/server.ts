@@ -260,8 +260,80 @@ export async function callTool(
   }
 }
 
-/** Builds the MCP server. Transport is attached by the caller. */
-export function createServer(ctx: AviseContext): Server {
+/**
+ * What one tool call did, for the request log and the metrics counters.
+ *
+ * This exists because neither of those can be derived from the HTTP layer
+ * alone: by the time `StreamableHTTPServerTransport` has written a response,
+ * the tool name and the verdict are inside a serialised JSON-RPC envelope, and
+ * re-parsing the body we just wrote to recover them would be both wasteful and
+ * a second place for the verdict vocabulary to drift.
+ *
+ * `summary` and `scopes` are carried so the verbose log level can print them.
+ * They are prose and scope names respectively, and `logging.ts` is where the
+ * decision about which of them is safe to print by default lives.
+ */
+export interface ToolObservation {
+  tool: string;
+  /** The tool's verdict, for tools that return one. */
+  verdict: 'clear' | 'warn' | 'blocked' | null;
+  /** True when the call was refused. */
+  isError: boolean;
+  /** Conflicts reported, for calls that report them. */
+  conflicts: number | undefined;
+  /** The intent summary the caller sent. Verbose logging only. */
+  summary: string | undefined;
+  /** The scopes the call named. Verbose logging only. */
+  scopes: readonly string[] | undefined;
+  durationMs: number;
+}
+
+export type ToolObserver = (observation: ToolObservation) => void;
+
+/** Pulls the loggable facts out of a finished call, defensively. */
+function observationOf(
+  tool: string,
+  args: Args,
+  result: CallToolResult,
+  durationMs: number,
+): ToolObservation {
+  const structured = (result.structuredContent ?? {}) as { result?: unknown };
+  const payload =
+    typeof structured.result === 'object' && structured.result !== null
+      ? (structured.result as Record<string, unknown>)
+      : {};
+
+  const rawVerdict = payload['verdict'];
+  const verdict =
+    rawVerdict === 'clear' || rawVerdict === 'warn' || rawVerdict === 'blocked'
+      ? rawVerdict
+      : null;
+
+  const conflicts = Array.isArray(payload['conflicts']) ? payload['conflicts'].length : undefined;
+  const summary = typeof args['summary'] === 'string' ? args['summary'] : undefined;
+  const scopes = Array.isArray(args['scopes'])
+    ? args['scopes'].filter((s): s is string => typeof s === 'string')
+    : undefined;
+
+  return {
+    tool,
+    verdict,
+    isError: result.isError === true,
+    conflicts,
+    summary,
+    scopes,
+    durationMs,
+  };
+}
+
+/**
+ * Builds the MCP server. Transport is attached by the caller.
+ *
+ * `observe` is called once per tool call, after it completes. It is optional
+ * because stdio has nothing to do with it: there is no request log over stdio,
+ * since stdout there is the protocol stream.
+ */
+export function createServer(ctx: AviseContext, observe?: ToolObserver): Server {
   const server = new Server(
     { name: SERVER_NAME, version: SERVER_VERSION },
     { capabilities: { tools: {} }, instructions: SERVER_INSTRUCTIONS },
@@ -283,9 +355,16 @@ export function createServer(ctx: AviseContext): Server {
     })),
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) =>
-    callTool(ctx.tools, request.params.name, (request.params.arguments ?? {}) as Args),
-  );
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const name = request.params.name;
+    const args = (request.params.arguments ?? {}) as Args;
+    if (observe === undefined) return callTool(ctx.tools, name, args);
+
+    const startedAt = performance.now();
+    const result = await callTool(ctx.tools, name, args);
+    observe(observationOf(name, args, result, performance.now() - startedAt));
+    return result;
+  });
 
   return server;
 }
