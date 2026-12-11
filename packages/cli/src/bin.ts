@@ -10,7 +10,16 @@ import { ui } from './ui/index.js';
 import { checkRelay } from './relay-doctor.js';
 import { runWatch } from './watch.js';
 import { describeAvailable } from './agents/fleet.js';
-import { describeTrust, isTrust, TRUST_LEVELS, type Trust } from './agents/recipes.js';
+import {
+  AUTH_MODES,
+  describeAuth,
+  describeTrust,
+  isAuth,
+  isTrust,
+  TRUST_LEVELS,
+  type Auth,
+  type Trust,
+} from './agents/recipes.js';
 import { dashBanner, dashJson, openInBrowser, parsePort, untilInterrupted } from './dash.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -48,6 +57,12 @@ Options:
                   read   reads and plans only; refuses to write or run anything
                   edits  may edit files; refuses to run shell commands (default)
                   all    may edit files AND run shell commands without asking
+  --auth <mode> which credential a launched agent uses:
+                  inherit       whatever the environment already selects (default)
+                  subscription  ignore API keys in the environment and use the
+                                agent's own login, e.g. your Claude Pro or Max
+                                account. An ANTHROPIC_API_KEY left in a shell
+                                profile otherwise wins silently, and is billed.
   --model <m>   the model to pass the agent, if it takes one.
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   --relay <url> coordinate through an "avise-server --http" relay instead of a
@@ -151,6 +166,7 @@ try {
       with: { type: 'string' },
       cmd: { type: 'string' },
       trust: { type: 'string' },
+      auth: { type: 'string' },
       model: { type: 'string' },
       port: { type: 'string' },
       open: { type: 'boolean', default: false },
@@ -276,6 +292,26 @@ switch (command) {
       trust = values.trust;
     }
 
+    // Validated here for the same reason trust is: a typo that fell through
+    // to the default would silently bill an API account for work a
+    // subscription already covers, and nothing on screen would say so.
+    let auth: Auth = 'inherit';
+    if (values.auth !== undefined) {
+      if (!isAuth(values.auth)) {
+        fail(
+          `--auth wants one of ${AUTH_MODES.join(', ')}, not "${values.auth}"`,
+          AUTH_MODES.map((a) => `${a}: ${describeAuth(a)}`).join('; '),
+        );
+      }
+      auth = values.auth;
+    }
+    if (values.auth !== undefined && command === 'watch') {
+      fail(
+        '--auth applies to an agent being launched, and watch launches none.',
+        'Did you mean: avise run "<prompt>" --auth subscription?',
+      );
+    }
+
     const prompt = positionals.slice(1).join(' ').trim();
     if (command === 'run' && prompt === '' && values.cmd === undefined) {
       fail(
@@ -309,6 +345,7 @@ switch (command) {
               launch: {
                 prompt,
                 trust,
+                auth,
                 ...(values.with !== undefined ? { recipeId: values.with } : {}),
                 ...(values.cmd !== undefined ? { command: values.cmd } : {}),
                 ...(values.model !== undefined ? { model: values.model } : {}),

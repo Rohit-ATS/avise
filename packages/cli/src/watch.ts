@@ -47,7 +47,9 @@ import {
   customRecipe,
   findOnPath,
   splitCommand,
+  authWarning,
   TRUST_LEVELS,
+  type Auth,
   type Recipe,
   type Trust,
 } from './agents/recipes.js';
@@ -971,6 +973,7 @@ export interface RunWatchOptions {
     readonly commandArgs?: readonly string[];
     readonly prompt: string;
     readonly trust: Trust;
+    readonly auth?: Auth;
     readonly model?: string | null;
   };
 }
@@ -1019,12 +1022,34 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   let pendingNotice: { text: string; level: 'ok' | 'warn' | 'error' } | null = null;
 
   /** Start a session, and record the launch in the ledger's own log. */
+  /**
+   * The warning for the agent this launch will actually use.
+   *
+   * Resolving the recipe again here rather than threading a message out of
+   * `launch` keeps the launcher returning errors only, and this is cheap:
+   * both are lookups against a frozen list.
+   */
+  const launchAuthWarning = (req: {
+    recipeId?: string;
+    command?: string;
+    auth?: Auth;
+  }): string | null => {
+    if (req.command !== undefined && req.command !== '') return null;
+    const chosen =
+      req.recipeId === undefined
+        ? available[0]
+        : available.find((a) => a.recipe.id === req.recipeId);
+    if (chosen === undefined) return null;
+    return authWarning(chosen.recipe, req.auth ?? 'inherit');
+  };
+
   const launch = (req: {
     recipeId?: string;
     command?: string;
     commandArgs?: readonly string[];
     prompt: string;
     trust: Trust;
+    auth?: Auth;
     model?: string | null;
   }): string | null => {
     let recipe: Recipe | null = null;
@@ -1055,10 +1080,21 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
       bin = chosen.bin;
     }
 
+    // Refused rather than ignored. avise knows which variables outrank
+    // claude's and codex's own logins; for an arbitrary --cmd it does not,
+    // and unsetting a guess could remove the only credential it has.
+    if (req.auth === 'subscription' && recipe.subscriptionLogin === null) {
+      return (
+        `--auth subscription is not supported for ${recipe.label}: avise does not ` +
+        'know which environment variables override its login. Unset them yourself.'
+      );
+    }
+
     const result = fleet.spawn({
       recipe,
       bin,
       trust: req.trust,
+      auth: req.auth ?? 'inherit',
       model: req.model ?? null,
       prompt: req.prompt,
     });
@@ -1636,6 +1672,11 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
       if (opts.launch.trust === 'all') {
         flash('Trust: all. This agent may run shell commands without asking.', 'warn');
       }
+      // Said once, at the moment it matters, because the failure it predicts
+      // is otherwise unreadable: the agent dies on "Invalid API key" while
+      // the same CLI works by hand in the same terminal.
+      const authNote = launchAuthWarning(opts.launch);
+      if (authNote !== null) flash(authNote, 'warn');
     }
   }
 

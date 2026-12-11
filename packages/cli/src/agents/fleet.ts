@@ -28,7 +28,7 @@ import { randomBytes } from 'node:crypto';
 import type { Ledger } from '@avise/ledger';
 
 import { Session, type SessionOptions, type SessionState } from './session.js';
-import { availableRecipes, type Recipe, type Trust } from './recipes.js';
+import { availableRecipes, type Auth, type Recipe, type Trust } from './recipes.js';
 
 /** Handles the user types. Nine is as many as single keystrokes allow. */
 export const MAX_SESSIONS = 9;
@@ -48,6 +48,8 @@ export interface SpawnRequest {
   readonly recipe: Recipe;
   readonly bin: string;
   readonly trust: Trust;
+  /** Which credential the agent authenticates with. Defaults to inherit. */
+  readonly auth?: Auth;
   readonly model: string | null;
   /** The first prompt, sent as soon as the session exists. */
   readonly prompt: string;
@@ -129,6 +131,7 @@ export class Fleet {
       recipe: req.recipe,
       bin: req.bin,
       trust: req.trust,
+      auth: req.auth ?? 'inherit',
       model: req.model,
       cwd: this.cwd,
       mcpConfig: this.#mcpConfig,
