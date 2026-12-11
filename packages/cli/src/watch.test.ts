@@ -10,7 +10,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { frame, resolvePets, stillFrame, type WatchSnapshot, type WatchViewState } from './watch.js';
+import {
+  baseState,
+  frame,
+  resolvePets,
+  stillFrame,
+  type WatchSnapshot,
+  type WatchViewState,
+} from './watch.js';
 import { Ui } from './ui/components.js';
 import { resolveTheme } from './ui/theme.js';
 import { decodeKeys, Screen } from './ui/screen.js';
@@ -122,17 +129,8 @@ function snapshot(over: Partial<WatchSnapshot['status']> = {}): WatchSnapshot {
   };
 }
 
-const state = (over: Partial<WatchViewState> = {}): WatchViewState => ({
-  selected: 0,
-  showPets: true,
-  showHelp: false,
-  showMission: false,
-  flash: null,
-  flashLevel: 'ok',
-  elapsed: 0,
-  now: NOW,
-  ...over,
-});
+const state = (over: Partial<WatchViewState> = {}): WatchViewState =>
+  baseState(NOW, { selected: 0, ...over });
 
 // --------------------------------------------------------------- mood mapping
 

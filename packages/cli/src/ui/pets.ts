@@ -44,10 +44,20 @@ export type Mood =
   /** Registered, nothing in flight. */
   | 'idle'
   /** Not seen for a long time. Probably dead. */
-  | 'asleep';
+  | 'asleep'
+  /**
+   * The process avise launched is gone.
+   *
+   * Distinct from `asleep`, which is an inference drawn from silence. This
+   * one is a fact: avise started the process and watched it exit. A
+   * supervisor acts very differently on "might be stuck" than on "is not
+   * running", so the strip must not blur the two into one quiet pet.
+   */
+  | 'dead';
 
 export const MOOD_URGENCY: Readonly<Record<Mood, number>> = Object.freeze({
-  blocked: 7,
+  blocked: 8,
+  dead: 7,
   urgent: 6,
   waiting: 5,
   booting: 4,
@@ -86,6 +96,7 @@ const SPECIES: readonly Species[] = Object.freeze([
       done: Object.freeze(['/^v^\\', '\\^v^/']),
       idle: Object.freeze(['/o_o\\', '/o_o\\', '/-_-\\', '/o_o\\']),
       asleep: Object.freeze(['/-.-\\', '/-.-\\', '/_._\\']),
+      dead: Object.freeze(['/x_x\\']),
     }),
   }),
   Object.freeze({
@@ -99,6 +110,7 @@ const SPECIES: readonly Species[] = Object.freeze([
       done: Object.freeze(['=^w^=', '=^v^=']),
       idle: Object.freeze(['=o.o=', '=o.o=', '=-.-=', '=o.o=']),
       asleep: Object.freeze(['=-.-=', '=_._=', '=_._=']),
+      dead: Object.freeze(['=x.x=']),
     }),
   }),
   Object.freeze({
@@ -112,6 +124,7 @@ const SPECIES: readonly Species[] = Object.freeze([
       done: Object.freeze(['(^v^)', '(^o^)']),
       idle: Object.freeze(['(o.o)', '(o.o)', '(-.-)', '(o.o)']),
       asleep: Object.freeze(['(-.-)', '(_._)', '(_._)']),
+      dead: Object.freeze(['(x@x)']),
     }),
   }),
   Object.freeze({
@@ -125,6 +138,7 @@ const SPECIES: readonly Species[] = Object.freeze([
       done: Object.freeze(['>^v^<', '>^o^<']),
       idle: Object.freeze(['>o_o<', '>o_o<', '>-_-<', '>o_o<']),
       asleep: Object.freeze(['>-.-<', '>_._<', '>_._<']),
+      dead: Object.freeze(['>x_x<']),
     }),
   }),
   Object.freeze({
@@ -138,6 +152,7 @@ const SPECIES: readonly Species[] = Object.freeze([
       done: Object.freeze(['[^v^]', '[^o^]']),
       idle: Object.freeze(['[o_o]', '[o_o]', '[-_-]', '[o_o]']),
       asleep: Object.freeze(['[-.-]', '[_._]', '[_._]']),
+      dead: Object.freeze(['[x_x]']),
     }),
   }),
   Object.freeze({
@@ -151,6 +166,7 @@ const SPECIES: readonly Species[] = Object.freeze([
       done: Object.freeze(['}^v^{', '}^o^{']),
       idle: Object.freeze(['}o.o{', '}o.o{', '}-.-{', '}o.o{']),
       asleep: Object.freeze(['}-.-{', '}_._{', '}_._{']),
+      dead: Object.freeze(['}x.x{']),
     }),
   }),
 ]);
@@ -200,6 +216,8 @@ export function moodColor(mood: Mood, theme: Theme): Rgb {
       return theme.muted;
     case 'asleep':
       return theme.border;
+    case 'dead':
+      return theme.danger;
   }
 }
 
@@ -222,6 +240,8 @@ export function moodLabel(mood: Mood): string {
       return 'idle';
     case 'asleep':
       return 'quiet a while';
+    case 'dead':
+      return 'process gone';
   }
 }
 
@@ -250,6 +270,8 @@ export function moodPeriod(mood: Mood): number {
       return 900;
     case 'asleep':
       return 1600;
+    case 'dead':
+      return 4000;
   }
 }
 
@@ -264,6 +286,8 @@ export function speech(mood: Mood): string | null {
       return 'done';
     case 'booting':
       return '...';
+    case 'dead':
+      return 'gone';
     default:
       return null;
   }
@@ -346,6 +370,11 @@ export function faceAt(species: Species, mood: Mood, nowMs: number, seed: number
  */
 export function driftAt(mood: Mood, nowMs: number, seed: number, span: number): number {
   if (span <= 0) return 0;
+  // Perfectly still, at the left of its lane. Every other pet in the strip
+  // drifts or breathes, so absolute stillness is unmistakable at a glance --
+  // and it is the one mood where any motion at all would be a lie about a
+  // process that is not running.
+  if (mood === 'dead') return 0;
   if (mood === 'blocked') {
     // A tight, fast shiver. It stays in place and vibrates.
     return Math.round(Math.abs(Math.sin((nowMs / 90 + seed) * Math.PI)) * Math.min(1, span));

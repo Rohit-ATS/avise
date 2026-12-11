@@ -9,6 +9,10 @@ import { parseRelayUrl, runMcpLocal, runMcpRelay } from './mcp.js';
 import { ui } from './ui/index.js';
 import { checkRelay } from './relay-doctor.js';
 import { runWatch } from './watch.js';
+import { describeAvailable } from './agents/fleet.js';
+import { describeTrust, isTrust, TRUST_LEVELS, type Trust } from './agents/recipes.js';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 const USAGE = `avise — coordination for parallel AI coding agents
 
@@ -16,6 +20,8 @@ Usage:
   avise init [--strict] [--db <path>]        detect agents, wire up MCP, write AVISE.md
   avise status                               agents, held scopes, open conflicts
   avise watch [--theme <name>] [--for <s>]   the same, live and redrawing
+  avise run "<prompt>" [--with <agent>]      launch an agent here, and watch it
+  avise agents                               which agent CLIs avise can launch
   avise mission show                         print the current mission
   avise mission set <goal> [--constraint X] [--non-goal Y]
   avise guard --agent <id> --file <path>     exit 0 if a held claim covers the file
@@ -27,6 +33,15 @@ Usage:
 Options:
   --theme <name> aurora, midnight, ember, daylight or clarity. Also $AVISE_THEME.
   --for <secs>  close "avise watch" after this long. For demos and CI.
+  --with <id>   which agent "avise run" launches: claude or codex. Default: the
+                first one found on PATH. "avise agents" lists them.
+  --cmd <cmd>   launch this command instead of a known agent. It gets the prompt
+                on stdin and its output is shown verbatim.
+  --trust <lvl> what a launched agent may do without asking:
+                  read   reads and plans only; refuses to write or run anything
+                  edits  may edit files; refuses to run shell commands (default)
+                  all    may edit files AND run shell commands without asking
+  --model <m>   the model to pass the agent, if it takes one.
   --db <path>   ledger database. Default: $AVISE_DB, else <git-root>/.avise/ledger.db
   --relay <url> coordinate through an "avise-server --http" relay instead of a
                 local ledger file. For "avise mcp" and "avise doctor".
@@ -36,6 +51,16 @@ Options:
 
 Two agents must share one ledger to see each other. In separate git worktrees
 that means passing the same --db to each, since each worktree has its own root.
+
+"avise run" launches an agent as a child of this process, gives it your prompt,
+and opens the live view with that agent in it. From there "i" sends it another
+prompt and "n" launches a second one, so one terminal supervises the fleet.
+
+Because avise started the processes, it knows when one dies -- and an agent that
+dies holding a lease has its claims released within seconds instead of at the
+end of a thirty-minute lease. That is the whole reason to launch agents through
+avise rather than beside it: nothing else can see both the process table and the
+claims at once.
 
 "avise mcp" is the MCP server. With no --relay it serves this repository's
 own ledger over stdio, which is what an agent on one machine needs; that is
@@ -116,6 +141,10 @@ try {
       author: { type: 'string' },
       theme: { type: 'string' },
       for: { type: 'string' },
+      with: { type: 'string' },
+      cmd: { type: 'string' },
+      trust: { type: 'string' },
+      model: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
       version: { type: 'boolean', short: 'v', default: false },
     },
@@ -181,6 +210,30 @@ switch (command) {
     emit(withLedger((ledger) => status(ledger, Date.now(), ui())));
     break;
 
+  case 'agents': {
+    const { available, hint } = describeAvailable();
+    const out: string[] = [];
+    if (available.length === 0) {
+      out.push(hint ?? 'No agent CLI was found on PATH.');
+    } else {
+      out.push('avise can launch these, found on PATH:');
+      for (const a of available) {
+        out.push(`  ${a.recipe.id.padEnd(8)} ${a.recipe.label}`);
+        out.push(`           ${a.bin}`);
+        out.push(`           ${a.recipe.fidelity}`);
+      }
+      out.push('');
+      out.push(`  avise run "<prompt>" --with ${available[0]!.recipe.id}`);
+    }
+    out.push('');
+    out.push('Trust levels for --trust:');
+    for (const t of TRUST_LEVELS) out.push(`  ${t.padEnd(6)} ${describeTrust(t)}`);
+    process.stdout.write(`${out.join('\n')}\n`);
+    process.exit(0);
+    break;
+  }
+
+  case 'run':
   case 'watch': {
     const paths = resolvePaths({ ...dbOpt });
     ensureDbDir(paths.dbPath);
@@ -197,11 +250,61 @@ switch (command) {
     if (secs !== undefined && (!Number.isFinite(secs) || secs <= 0)) {
       fail(`--for wants a number of seconds, not "${values.for}"`, 'Try --for 30.');
     }
+
+    // The trust level is validated before anything is launched, and the
+    // error names the three values. A typo that fell through to a default
+    // would hand an agent more or less authority than was asked for, and
+    // the person would have no way to tell from the screen which it was.
+    let trust: Trust = 'edits';
+    if (values.trust !== undefined) {
+      if (!isTrust(values.trust)) {
+        fail(
+          `--trust wants one of ${TRUST_LEVELS.join(", ")}, not "${values.trust}"`,
+          TRUST_LEVELS.map((t) => `${t}: ${describeTrust(t)}`).join('; '),
+        );
+      }
+      trust = values.trust;
+    }
+
+    const prompt = positionals.slice(1).join(' ').trim();
+    if (command === 'run' && prompt === '' && values.cmd === undefined) {
+      fail(
+        'run needs a prompt',
+        'avise run "add retry handling to the payment client" --trust edits',
+      );
+    }
+    if (command === 'watch' && prompt !== '') {
+      fail(
+        `watch takes no prompt. Did you mean: avise run "${prompt}"?`,
+        'avise watch shows the board; avise run also launches an agent.',
+      );
+    }
+
+    // The MCP config avise wrote, if it is there. Handing it to the child
+    // is what gives a launched agent the avise tools without the user
+    // having to configure anything -- and an agent without them is an
+    // agent this view can watch but not referee.
+    const mcpCandidate = join(paths.repoRoot, '.mcp.json');
+    const mcpConfig = existsSync(mcpCandidate) ? mcpCandidate : null;
+
     try {
       await runWatch({
         ledger: watchLedger,
+        cwd: paths.repoRoot,
+        mcpConfig,
         ...(values.theme !== undefined ? { theme: values.theme } : {}),
         ...(secs !== undefined ? { durationMs: secs * 1000 } : {}),
+        ...(command === 'run'
+          ? {
+              launch: {
+                prompt,
+                trust,
+                ...(values.with !== undefined ? { recipeId: values.with } : {}),
+                ...(values.cmd !== undefined ? { command: values.cmd } : {}),
+                ...(values.model !== undefined ? { model: values.model } : {}),
+              },
+            }
+          : {}),
       });
     } finally {
       watchLedger.close();

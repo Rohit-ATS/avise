@@ -41,6 +41,31 @@ import { displayWidth, pad, wrap } from './ui/style.js';
 import { resolveTheme, themeNames, type Theme } from './ui/theme.js';
 import { Ui } from './ui/components.js';
 import { stdoutCapabilities } from './ui/capabilities.js';
+import { LineEditor } from './ui/editor.js';
+import { Fleet, describeAvailable } from './agents/fleet.js';
+import {
+  customRecipe,
+  findOnPath,
+  splitCommand,
+  TRUST_LEVELS,
+  type Recipe,
+  type Trust,
+} from './agents/recipes.js';
+import {
+  agentPaneHeader,
+  composerBar,
+  emptyFleet,
+  fleetBlock,
+  launcherPanel,
+  processMood,
+  projectFleet,
+  transcriptRows,
+  type AgentCard,
+  type ComposeState,
+  type FleetSnapshot,
+  type FleetViewState,
+  type LauncherState,
+} from './fleetview.js';
 
 /** Everything the view draws, gathered in one read so the frame is coherent. */
 export interface WatchSnapshot {
@@ -63,6 +88,102 @@ export interface WatchViewState {
   readonly elapsed: number;
   /** Wall-clock now, for durations. */
   readonly now: number;
+
+  // ------------------------------------------------------------ the fleet
+
+  /** Index into the fleet roster, or -1 when nothing is focused. */
+  readonly focus: number;
+  /**
+   * Which view is on screen.
+   *
+   * `board` is the dashboard; `agent` is one session's transcript at full
+   * height. They are modes rather than split panes because a transcript in
+   * a forty-row terminal needs the rows, and a half-height transcript that
+   * shows four lines of a tool call is worse than a mode switch.
+   */
+  readonly pane: 'board' | 'agent';
+  /** Rows scrolled back from the newest line, in the agent pane. */
+  readonly scroll: number;
+  /** The composer, when a prompt is being typed. Overlays either pane. */
+  readonly compose: ComposeState | null;
+  /** The launcher, when an agent is being started. */
+  readonly launcher: LauncherState | null;
+  /**
+   * True once `q` has been pressed with agents still running.
+   *
+   * A second press confirms. Quitting takes live processes down with it,
+   * and losing three agents mid-task to a stray keystroke is not a mistake
+   * anybody should be able to make in one keypress.
+   */
+  readonly confirmQuit: boolean;
+}
+
+const EMPTY_FLEET: FleetSnapshot = Object.freeze({ cards: [], busy: 0, installed: 0 });
+
+/**
+ * A fresh view state.
+ *
+ * Exported so `stillFrame`, `runWatch` and the tests all start from one
+ * definition. Three copies of a twelve-field literal is three places for a
+ * new field to be forgotten, and a forgotten field in a frame is an
+ * exception at render time rather than a type error at build time.
+ */
+export function baseState(now: number, patch: Partial<WatchViewState> = {}): WatchViewState {
+  return {
+    selected: -1,
+    showPets: true,
+    showHelp: false,
+    showMission: false,
+    flash: null,
+    flashLevel: 'ok',
+    elapsed: 0,
+    now,
+    focus: -1,
+    pane: 'board',
+    scroll: 0,
+    compose: null,
+    launcher: null,
+    confirmQuit: false,
+    ...patch,
+  };
+}
+
+/** The slice of the state the fleet renderers need. */
+function fleetState(state: WatchViewState): FleetViewState {
+  return {
+    focus: state.focus,
+    elapsed: state.elapsed,
+    now: state.now,
+    showPets: state.showPets,
+  };
+}
+
+const pad1 = (lines: readonly string[]): string[] => ['', ...lines];
+
+/**
+ * Exactly `height` rows, with `bottom` pinned to the last of them.
+ *
+ * Two guarantees, and the view is wrong without either:
+ *
+ *  - **Exactly** that many rows. `Screen.render` pads and clamps, so a short
+ *    frame is merely untidy -- but a frame taller than the terminal has its
+ *    last rows silently dropped, and the last rows are the footer. On a
+ *    40x8 terminal the chrome alone came to nine rows, so the one line that
+ *    teaches every key was off the bottom of the screen on exactly the
+ *    terminals where a reader most needs it.
+ *  - **The bottom is the bottom.** The blanks go in the middle, not at the
+ *    end: a footer floating in the middle of a tall terminal reads as
+ *    content, and the content above it reads as the footer.
+ *
+ * The middle is what gives way, from the end, because it is ordered by
+ * priority already. The header survives by being first.
+ */
+function fit(top: readonly string[], bottom: readonly string[], height: number): string[] {
+  const h = Math.max(0, height);
+  const foot = bottom.slice(0, h);
+  const room = h - foot.length;
+  const body = top.slice(0, room);
+  return [...body, ...Array<string>(room - body.length).fill(''), ...foot];
 }
 
 /** A pet with its derived mood, ready to draw. */
@@ -70,6 +191,28 @@ interface Resolved {
   readonly agentId: string;
   readonly name: string;
   readonly mood: Mood;
+  /** The fleet handle, when avise is the one running this agent. */
+  readonly handle: string | null;
+  /**
+   * What the species is hashed from.
+   *
+   * The agent id for an agent that registered itself, but the fleet name
+   * for one avise launched -- because the roster can only know the name,
+   * and a pet that is a fox in the paddock and an owl in the roster is
+   * worse than no pet at all.
+   */
+  readonly speciesKey: string;
+  /**
+   * Whether the ledger has a row for this agent.
+   *
+   * False for a launched process that has not called `register_agent`.
+   * It still gets a pet -- that moment is worth drawing -- but it must
+   * not appear in a table headed AGENTS, which is a report of what the
+   * ledger knows. Listing it there would say the referee has heard of an
+   * agent it has not, which is the opposite of the truth and the single
+   * most important thing about that agent.
+   */
+  readonly registered: boolean;
   readonly seed: number;
   readonly heldScopes: number;
   readonly openIntents: number;
@@ -83,9 +226,18 @@ interface Resolved {
  * pets with real behaviour in it, and a pet that reads "working" while its
  * agent is blocked would make the whole strip worth ignoring.
  */
-export function resolvePets(snap: WatchSnapshot): Resolved[] {
+export function resolvePets(snap: WatchSnapshot, fleet?: FleetSnapshot): Resolved[] {
   const { status, lastDoneAt } = snap;
   const now = status.now;
+
+  // Fleet sessions, indexed by the ledger row they registered as. Where
+  // avise launched the process it knows things the ledger cannot: the
+  // ledger's newest fact about a crashed agent is "last seen 40s ago",
+  // which reads as working. The process table says it is gone.
+  const byAgentId = new Map<string, AgentCard>();
+  for (const card of fleet?.cards ?? []) {
+    if (card.ledgerAgentId !== null) byAgentId.set(card.ledgerAgentId, card);
+  }
 
   // Which agents are on the wrong end of an open block.
   const blockedBy = new Map<string, number>();
@@ -101,10 +253,11 @@ export function resolvePets(snap: WatchSnapshot): Resolved[] {
     if (prev === undefined || h.expiresAt < prev) nearest.set(h.agentId, h.expiresAt);
   }
 
-  return status.agents.map((a) => {
+  const resolved = status.agents.map((a) => {
     const expiry = nearest.get(a.id);
     const done = lastDoneAt.get(a.id);
-    const mood = deriveMood({
+    const card = byAgentId.get(a.id);
+    const ledgerMood = deriveMood({
       blockedConflicts: blockedBy.get(a.id) ?? 0,
       heldScopes: a.heldScopes,
       openIntents: a.openIntents,
@@ -113,16 +266,47 @@ export function resolvePets(snap: WatchSnapshot): Resolved[] {
       msSinceRegistered: now - a.registeredAt,
       msSinceLastDone: done === undefined ? null : now - done,
     });
+    // A blocked agent is still blocked whatever its process is doing: the
+    // human has to act either way, and that is the one mood that must not
+    // be overwritten by a liveness fact.
+    const fromProcess = card === undefined ? null : processMood(card.state, card.queued);
+    const mood = ledgerMood === 'blocked' ? ledgerMood : (fromProcess ?? ledgerMood);
     return {
       agentId: a.id,
       name: a.name,
       mood,
+      handle: card?.handle ?? null,
+      registered: true,
+      speciesKey: card?.name ?? a.id,
       seed: hashId(a.id) % 1000,
       heldScopes: a.heldScopes,
       openIntents: a.openIntents,
       lastSeenAt: a.lastSeenAt,
     };
   });
+
+  // Sessions that have been launched but have not registered yet get a pet
+  // too. That moment -- process up, referee not yet told -- is the most
+  // confusing one in the whole view, and an empty paddock during it is
+  // indistinguishable from nothing having happened at all.
+  for (const card of fleet?.cards ?? []) {
+    if (card.ledgerAgentId !== null) continue;
+    const mood = processMood(card.state, card.queued) ?? 'booting';
+    resolved.push({
+      agentId: `fleet:${card.handle}`,
+      name: card.name,
+      mood,
+      handle: card.handle,
+      registered: false,
+      speciesKey: card.name,
+      seed: hashId(card.name) % 1000,
+      heldScopes: 0,
+      openIntents: 0,
+      lastSeenAt: card.lastActivityAt,
+    });
+  }
+
+  return resolved;
 }
 
 /**
@@ -186,7 +370,7 @@ function paddock(u: Ui, pets: readonly Resolved[], state: WatchViewState): strin
   const rows: Array<Array<{ x: number; text: string }>> = [[], [], []];
   for (const { pet, x, lane } of placed) {
     const color = moodColor(pet.mood, u.theme);
-    const face = faceAt(speciesFor(pet.agentId), pet.mood, state.elapsed, pet.seed);
+    const face = faceAt(speciesFor(pet.speciesKey), pet.mood, state.elapsed, pet.seed);
     const said = speech(pet.mood);
 
     if (said !== null) {
@@ -299,18 +483,22 @@ function missionBlock(u: Ui, snap: WatchSnapshot): string[] {
   return out;
 }
 
-function agentsBlock(u: Ui, pets: readonly Resolved[], state: WatchViewState): string[] {
+function agentsBlock(u: Ui, all: readonly Resolved[], state: WatchViewState): string[] {
+  // Registered only. An unregistered session is a real thing happening and
+  // it has a pet and a FLEET row; what it does not have is a ledger row, so
+  // this table -- which is a report of the ledger -- must not invent one.
+  const pets = all.filter((p) => p.registered);
   if (pets.length === 0) return [];
   const rows = pets.map((p) => {
     const color = moodColor(p.mood, u.theme);
-    const face = faceAt(speciesFor(p.agentId), p.mood, state.elapsed, p.seed);
+    const face = faceAt(speciesFor(p.speciesKey), p.mood, state.elapsed, p.seed);
     const busy =
       p.mood === 'working' || p.mood === 'booting' || p.mood === 'waiting'
         ? u.paint.fg(spinner(p.mood === 'booting' ? 'braille' : 'pulse', state.elapsed, u.caps, p.seed), color)
         : ' ';
     return [
       u.paint.fg(face, color),
-      p.name,
+      p.handle === null ? p.name : `${u.accent(p.handle)} ${p.name}`,
       `${busy} ${u.paint.fg(moodLabel(p.mood), color)}`,
       p.heldScopes > 0 ? u.ok(String(p.heldScopes)) : u.muted('0'),
       p.openIntents > 0 ? String(p.openIntents) : u.muted('0'),
@@ -443,6 +631,9 @@ const EVENT_FACE: Readonly<Record<string, string>> = Object.freeze({
   'decision.added': 'decided',
   'intent.done': 'done',
   'mission.set': 'mission',
+  'process.started': 'launched',
+  'process.exited': 'exited',
+  'process.reaped': 'REAPED',
 });
 
 function activityBlock(u: Ui, snap: WatchSnapshot, state: WatchViewState, limit: number): string[] {
@@ -458,7 +649,7 @@ function activityBlock(u: Ui, snap: WatchSnapshot, state: WatchViewState, limit:
     const color =
       e.type === 'conflict.detected' || e.type === 'claim.denied'
         ? u.theme.danger
-        : e.type === 'claim.expired'
+        : e.type === 'claim.expired' || e.type === 'process.reaped'
           ? u.theme.warn
           : e.type === 'intent.done' || e.type === 'conflict.resolved'
             ? u.theme.ok
@@ -473,8 +664,15 @@ function activityBlock(u: Ui, snap: WatchSnapshot, state: WatchViewState, limit:
 }
 
 const HELP: ReadonlyArray<readonly [string, string]> = Object.freeze([
-  ['q / Ctrl-C', 'quit'],
-  ['↑ ↓ / j k', 'select a conflict'],
+  ['n', 'launch an agent here'],
+  ['1 - 9', 'open that agent'],
+  ['Tab', 'next agent'],
+  ['i / Enter', 'send it a prompt'],
+  ['o / Esc', 'board <-> transcript'],
+  ['x', 'stop the running turn'],
+  ['X', 'stop the agent and close it'],
+  ['', ''],
+  ['↑ ↓ / j k', 'select a conflict, or scroll'],
   ['a', 'allow the selected conflict'],
   ['d', 'deny the selected conflict'],
   ['m', 'the full mission'],
@@ -482,6 +680,7 @@ const HELP: ReadonlyArray<readonly [string, string]> = Object.freeze([
   ['p', 'pets on / off'],
   ['r', 'reread the ledger now'],
   ['?', 'this help'],
+  ['q / Ctrl-C', 'quit (twice, if agents are running)'],
 ]);
 
 function footer(u: Ui, state: WatchViewState): string[] {
@@ -491,6 +690,15 @@ function footer(u: Ui, state: WatchViewState): string[] {
     return [
       u.border(u.g.h.repeat(u.width)),
       u.cut(`  ${u.muted('a snapshot. Run \"avise watch\" in a terminal for the live view.')}`, u.width),
+    ];
+  }
+  if (state.confirmQuit) {
+    return [
+      u.border(u.g.h.repeat(u.width)),
+      u.cut(
+        `  ${u.danger(u.bold('q again'))} ${u.muted('stops every running agent and closes this view.')}  ${u.muted('Any other key cancels.')}`,
+        u.width,
+      ),
     ];
   }
   if (state.flash !== null) {
@@ -509,15 +717,32 @@ function footer(u: Ui, state: WatchViewState): string[] {
   // console without Unicode they would render as two replacement boxes in
   // the one line that is meant to teach the controls.
   const sel = u.caps.unicode ? '↑↓' : 'jk';
-  const keys = [
-    `${u.bold('q')}${u.muted(' quit')}`,
-    `${u.bold(sel)}${u.muted(' select')}`,
-    `${u.bold('a')}${u.muted('/')}${u.bold('d')}${u.muted(' arbitrate')}`,
-    `${u.bold('m')}${u.muted(' mission')}`,
-    `${u.bold('t')}${u.muted(' theme')}`,
-    `${u.bold('p')}${u.muted(' pets')}`,
-    `${u.bold('?')}${u.muted(' help')}`,
-  ];
+  // Ordered by what a reader needs first, because the tail is what gets
+  // dropped in a narrow terminal. Launching and prompting come before the
+  // cosmetics: a key nobody can discover is a feature nobody has.
+  const keys = state.pane === 'agent'
+    ? [
+        `${u.bold('i')}${u.muted(' prompt')}`,
+        `${u.bold('Esc')}${u.muted(' board')}`,
+        `${u.bold(sel)}${u.muted(' scroll')}`,
+        `${u.bold('x')}${u.muted(' stop turn')}`,
+        `${u.bold('Tab')}${u.muted(' next')}`,
+        `${u.bold('t')}${u.muted(' theme')}`,
+        `${u.bold('q')}${u.muted(' quit')}`,
+        `${u.bold('?')}${u.muted(' help')}`,
+      ]
+    : [
+        `${u.bold('n')}${u.muted(' new agent')}`,
+        `${u.bold('i')}${u.muted(' prompt')}`,
+        `${u.bold('1-9')}${u.muted(' open')}`,
+        `${u.bold(sel)}${u.muted(' select')}`,
+        `${u.bold('a')}${u.muted('/')}${u.bold('d')}${u.muted(' arbitrate')}`,
+        `${u.bold('q')}${u.muted(' quit')}`,
+        `${u.bold('m')}${u.muted(' mission')}`,
+        `${u.bold('t')}${u.muted(' theme')}`,
+        `${u.bold('p')}${u.muted(' pets')}`,
+        `${u.bold('?')}${u.muted(' help')}`,
+      ];
   let shown = [...keys];
   let line = '';
   for (;;) {
@@ -540,8 +765,22 @@ export function frame(
   snap: WatchSnapshot,
   state: WatchViewState,
   height: number,
+  fleet: FleetSnapshot = EMPTY_FLEET,
 ): string[] {
-  const pets = resolvePets(snap);
+  const pets = resolvePets(snap, fleet);
+
+  // Overlays, in the order they outrank each other. The launcher is first
+  // because it is modal in the strongest sense: a keystroke while it is
+  // open is being typed into a prompt, and a frame that drew the board
+  // underneath would invite the user to read it and act on it.
+  if (state.launcher !== null) {
+    const body = launcherPanel(u, state.launcher);
+    return fit(
+      [...header(u, snap, state), ...pad1(body)],
+      footer(u, state),
+      height,
+    );
+  }
 
   if (state.showMission) {
     const m = snap.status.mission;
@@ -562,13 +801,15 @@ export function frame(
           u.muted('Agents have nothing telling them what is out of scope. Set one:'),
           '  avise mission set "<goal>" --non-goal "<out of scope>"',
         ];
-    return [
-      ...header(u, snap, state),
-      '',
-      ...u.panel(body, { title: 'mission', color: u.theme.brand }),
-      '',
-      `  ${u.muted('any key to close')}`,
-    ];
+    return fit(
+      [
+        ...header(u, snap, state),
+        '',
+        ...u.panel(body, { title: 'mission', color: u.theme.brand }),
+      ],
+      [`  ${u.muted('any key to close')}`],
+      height,
+    );
   }
 
   if (state.showHelp) {
@@ -578,17 +819,53 @@ export function frame(
       `  ${u.muted(`themes: ${themeNames().join(', ')}`)}`,
       `  ${u.muted('set AVISE_THEME to start in one')}`,
     ];
-    return [
-      ...header(u, snap, state),
-      '',
-      ...u.panel(body, { title: 'keys', color: u.theme.brand }),
-      '',
-      `  ${u.muted('any key to close')}`,
-    ];
+    return fit(
+      [
+        ...header(u, snap, state),
+        '',
+        ...u.panel(body, { title: 'keys', color: u.theme.brand }),
+      ],
+      [`  ${u.muted('any key to close')}`],
+      height,
+    );
+  }
+
+  // One agent, full height.
+  //
+  // The global header stays on screen. Reading a transcript is exactly when
+  // a block elsewhere is easiest to miss, and the header's conflict count is
+  // the one thing that can interrupt a reader who has stopped watching the
+  // board -- so it is not a row the pane is allowed to spend.
+  if (state.pane === 'agent') {
+    const card = fleet.cards[state.focus];
+    if (card !== undefined) {
+      const top = [...header(u, snap, state), ...agentPaneHeader(u, card, fleetState(state))];
+      const bottom =
+        state.compose !== null ? composerBar(u, state.compose) : footer(u, state);
+      const room = Math.max(0, height - top.length - bottom.length);
+      const rows = transcriptRows(u, card, room, state.scroll);
+      const empty =
+        rows.length === 0 && room > 0
+          ? [`  ${u.muted('no output yet')}`]
+          : rows;
+      // Bottom-anchored inside its own room, then fitted: the newest line
+      // sits just above the composer, which is where a reader is looking.
+      return fit(
+        [
+          ...top,
+          ...Array<string>(Math.max(0, room - empty.length)).fill(''),
+          ...empty.slice(0, room),
+        ],
+        bottom,
+        height,
+      );
+    }
+    // Focused on an agent that has gone: fall through to the board rather
+    // than draw an empty pane. The session was removed while it was open.
   }
 
   const top = header(u, snap, state);
-  const bottom = footer(u, state);
+  const bottom = state.compose !== null ? composerBar(u, state.compose) : footer(u, state);
   const petRows = state.showPets ? [...paddock(u, pets, state), ''] : [];
 
   // Budget the rows. The sections a supervisor is actually watching get the
@@ -601,10 +878,20 @@ export function frame(
   // Conflicts first: that ordering is the difference between a dashboard and
   // a decoration. Held scopes and agents answer "who is doing what"; the feed
   // is history and goes last because history keeps.
+  //
+  // The fleet sits directly under the conflicts, above everything the
+  // ledger knows. These are processes on this machine that avise started:
+  // they are the rows a supervisor can actually act on with one keystroke,
+  // and the only rows whose state can change because of something the
+  // reader does in the next second.
   const priority = [
     conflictsBlock(u, snap, state, 4),
+    fleetBlock(u, fleet, fleetState(state)),
     agentsBlock(u, pets, state),
     heldBlock(u, snap, state, 6),
+    // The hint that teaches the feature, last: it is the only block here
+    // that is advice rather than fact, so it is the right thing to lose.
+    fleet.cards.length === 0 ? emptyFleet(u, state.elapsed, fleet.installed) : [],
   ].filter((b) => b.length > 0);
 
   const body: string[] = [];
@@ -629,25 +916,26 @@ export function frame(
     left -= slice.length;
   }
 
-  return [...top, missionLine(u, snap), ...petRows, ...body, ...Array<string>(Math.max(0, left)).fill(''), ...bottom];
+  return fit(
+    [
+      ...top,
+      missionLine(u, snap),
+      ...petRows,
+      ...body,
+      ...Array<string>(Math.max(0, left)).fill(''),
+    ],
+    bottom,
+    height,
+  );
 }
 
-export function stillFrame(u: Ui, snap: WatchSnapshot, now: number): string[] {
-  return frame(
-    u,
-    snap,
-    {
-      selected: -1,
-      showPets: false,
-      showHelp: false,
-      showMission: false,
-      flash: null,
-      flashLevel: 'ok',
-      elapsed: 0,
-      now,
-    },
-    28,
-  );
+export function stillFrame(
+  u: Ui,
+  snap: WatchSnapshot,
+  now: number,
+  fleet: FleetSnapshot = EMPTY_FLEET,
+): string[] {
+  return frame(u, snap, baseState(now, { showPets: false }), 28, fleet);
 }
 
 function readSnapshot(ledger: Ledger): WatchSnapshot {
@@ -672,6 +960,19 @@ export interface RunWatchOptions {
   /** Stop after this many ms. For tests and for `--once`. */
   readonly durationMs?: number;
   readonly theme?: string;
+  /** Where agents are launched. The repository root, normally. */
+  readonly cwd?: string;
+  /** Handed to launched agents so they get avise's own MCP tools. */
+  readonly mcpConfig?: string | null;
+  /** Launch an agent as soon as the view opens. This is `avise run`. */
+  readonly launch?: {
+    readonly recipeId?: string;
+    readonly command?: string;
+    readonly commandArgs?: readonly string[];
+    readonly prompt: string;
+    readonly trust: Trust;
+    readonly model?: string | null;
+  };
 }
 
 /**
@@ -679,37 +980,141 @@ export interface RunWatchOptions {
  *
  * Resolves rather than calling `process.exit`, so a caller can close the
  * ledger and let node exit on its own. A view that exits the process cannot
- * be composed and cannot be tested.
+ * be composed and cannot be tested -- and now that it owns child processes,
+ * one that exits the process would also orphan them.
  */
 export async function runWatch(opts: RunWatchOptions): Promise<void> {
   const { ledger } = opts;
   const frameMs = opts.frameMs ?? 90;
   const pollMs = opts.pollMs ?? 400;
+  const cwd = opts.cwd ?? process.cwd();
 
   const caps = stdoutCapabilities();
   let theme: Theme = resolveTheme(opts.theme ?? process.env['AVISE_THEME']);
   let u = new Ui(caps, theme);
 
+  // ---------------------------------------------------------------- the fleet
+  //
+  // Built before the liveness check, because `avise run` in a pipe still has
+  // to do the work: a CI job that launches an agent and waits for it is a
+  // reasonable thing to ask for, and refusing because stdout is not a
+  // terminal would make the feature unavailable precisely where it is most
+  // useful. The non-interactive path below runs the agent and prints the
+  // transcript instead of drawing frames.
+  let snap = readSnapshot(ledger);
+  const { available, hint } = describeAvailable();
+
+  let dirty = true;
+  const fleet = new Fleet({
+    cwd,
+    mcpConfig: opts.mcpConfig ?? null,
+    installed: available.length,
+    onChange: () => {
+      dirty = true;
+    },
+    onNotice: (text, level) => {
+      pendingNotice = { text, level };
+    },
+  });
+  let pendingNotice: { text: string; level: 'ok' | 'warn' | 'error' } | null = null;
+
+  /** Start a session, and record the launch in the ledger's own log. */
+  const launch = (req: {
+    recipeId?: string;
+    command?: string;
+    commandArgs?: readonly string[];
+    prompt: string;
+    trust: Trust;
+    model?: string | null;
+  }): string | null => {
+    let recipe: Recipe | null = null;
+    let bin: string | null = null;
+
+    if (req.command !== undefined && req.command !== '') {
+      // Tokenised, so `--cmd "node ./my-agent.mjs"` works. A bare script
+      // path cannot be spawned on any platform, and that is what people
+      // type first.
+      const split = splitCommand(req.command);
+      if (split.bin === '') return '--cmd needs a command to run.';
+      recipe = customRecipe(split.bin, [...split.args, ...(req.commandArgs ?? [])]);
+      bin = findOnPath(split.bin);
+      if (bin === null) {
+        return `"${split.bin}" is not on PATH, and is not a file that exists.`;
+      }
+    } else {
+      const chosen =
+        req.recipeId === undefined
+          ? available[0]
+          : available.find((a) => a.recipe.id === req.recipeId);
+      if (chosen === undefined) {
+        return req.recipeId === undefined
+          ? (hint ?? 'No agent CLI was found on PATH.')
+          : `No "${req.recipeId}" on PATH.`;
+      }
+      recipe = chosen.recipe;
+      bin = chosen.bin;
+    }
+
+    const result = fleet.spawn({
+      recipe,
+      bin,
+      trust: req.trust,
+      model: req.model ?? null,
+      prompt: req.prompt,
+    });
+    if (!result.ok) return result.error;
+    const session = result.session;
+
+    // Logged against the agent's name rather than an id, because the id does
+    // not exist yet: the process has to register itself before the ledger has
+    // a row for it. The launch is still worth recording at the moment it
+    // happens -- an agent that never registers leaves this as the only trace
+    // that it ever ran.
+    try {
+      ledger.appendEvent(session.name, 'process.started', {
+        handle: session.handle,
+        agent: recipe.label,
+        trust: req.trust,
+        model: req.model ?? null,
+        cwd,
+      });
+    } catch {
+      // A failed audit write must not stop a launch that already happened.
+    }
+    return null;
+  };
+
+  // -------------------------------------------------- the non-interactive path
   if (!canRunLive(caps)) {
-    const snap = readSnapshot(ledger);
-    process.stdout.write(stillFrame(u, snap, Date.now()).join('\n') + '\n');
+    if (opts.launch === undefined) {
+      process.stdout.write(stillFrame(u, snap, Date.now(), projectFleet(fleet)).join('\n') + '\n');
+      return;
+    }
+    const err = launch(opts.launch);
+    if (err !== null) {
+      process.stderr.write(`avise: ${err}\n`);
+      return;
+    }
+    await streamToStdout(fleet, ledger, u, opts.durationMs);
     return;
   }
 
+  // ------------------------------------------------------------- the live view
   const screen = new Screen();
   const started = Date.now();
-  let snap = readSnapshot(ledger);
-  let state: WatchViewState = {
+  let state: WatchViewState = baseState(started, {
     selected: snap.status.openConflicts.length > 0 ? 0 : -1,
-    showPets: true,
-    showHelp: false,
-    showMission: false,
-    flash: null,
-    flashLevel: 'ok',
-    elapsed: 0,
-    now: started,
-  };
+  });
   let flashUntil = 0;
+
+  /** The composer's text, owned here so the frame can stay pure. */
+  const editor = new LineEditor();
+  /** Which agent the composer is addressed to. */
+  let composeTarget: string | null = null;
+  /** The launcher's own fields. */
+  let launchRecipe = 0;
+  let launchTrust: Trust = 'edits';
+
   let done!: () => void;
   const finished = new Promise<void>((resolve) => {
     done = resolve;
@@ -718,6 +1123,108 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   const flash = (text: string, level: 'ok' | 'warn' | 'error'): void => {
     state = { ...state, flash: text, flashLevel: level };
     flashUntil = Date.now() + 4000;
+    dirty = true;
+  };
+
+  const cards = (): readonly AgentCard[] => projectFleet(fleet).cards;
+
+  const focused = (): AgentCard | null => {
+    const list = cards();
+    return list[state.focus] ?? null;
+  };
+
+  /** Rebuild the compose and launcher view data from the editor. */
+  const syncOverlays = (): void => {
+    if (composeTarget !== null) {
+      const session = fleet.byHandle(composeTarget);
+      if (session === null) {
+        composeTarget = null;
+        state = { ...state, compose: null };
+      } else {
+        // The width the field gets is the same one `composerBar` will give it,
+        // so the caret the editor reports is the caret that gets drawn.
+        state = {
+          ...state,
+          compose: {
+            handle: session.handle,
+            name: session.name,
+            view: editor.view(Math.max(12, u.width - 28)),
+            queued: session.queued,
+            busy: session.busy,
+          },
+        };
+      }
+    } else if (state.compose !== null) {
+      state = { ...state, compose: null };
+    }
+
+    if (state.launcher !== null) {
+      state = {
+        ...state,
+        launcher: {
+          options: available.map((a) => ({
+            id: a.recipe.id,
+            label: a.recipe.label,
+            fidelity: a.recipe.fidelity,
+          })),
+          selected: launchRecipe,
+          trust: launchTrust,
+          prompt: editor.view(Math.max(12, u.width - 12)),
+          hint,
+        },
+      };
+    }
+  };
+
+  const openCompose = (card: AgentCard | null): void => {
+    if (card === null) {
+      flash('No agent is focused. Press n to launch one, or 1-9 to pick one.', 'warn');
+      return;
+    }
+    composeTarget = card.handle;
+    editor.clear();
+    state = { ...state, confirmQuit: false };
+    syncOverlays();
+    dirty = true;
+  };
+
+  const closeCompose = (): void => {
+    composeTarget = null;
+    editor.clear();
+    state = { ...state, compose: null };
+    dirty = true;
+  };
+
+  const openLauncher = (): void => {
+    editor.clear();
+    launchRecipe = 0;
+    state = { ...state, launcher: {} as LauncherState, compose: null, confirmQuit: false };
+    composeTarget = null;
+    syncOverlays();
+    dirty = true;
+  };
+
+  const closeLauncher = (): void => {
+    editor.clear();
+    state = { ...state, launcher: null };
+    dirty = true;
+  };
+
+  const focusAgent = (index: number, open: boolean): void => {
+    const list = cards();
+    if (list.length === 0) {
+      flash('No agents are running. Press n to launch one.', 'warn');
+      return;
+    }
+    const next = ((index % list.length) + list.length) % list.length;
+    state = {
+      ...state,
+      focus: next,
+      scroll: 0,
+      ...(open ? { pane: 'agent' as const } : {}),
+      confirmQuit: false,
+    };
+    dirty = true;
   };
 
   const arbitrate = (decision: 'allow' | 'deny'): void => {
@@ -732,7 +1239,10 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
       snap = readSnapshot(ledger);
       const max = snap.status.openConflicts.length - 1;
       state = { ...state, selected: Math.min(state.selected, max) };
-      flash(`${decision === 'allow' ? 'Allowed' : 'Denied'} ${c.normKey}.`, decision === 'allow' ? 'ok' : 'warn');
+      flash(
+        `${decision === 'allow' ? 'Allowed' : 'Denied'} ${c.normKey}.`,
+        decision === 'allow' ? 'ok' : 'warn',
+      );
     } catch (err) {
       flash(`Could not resolve: ${(err as Error).message}`, 'error');
     }
@@ -748,38 +1258,319 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   let tick: NodeJS.Timeout | undefined;
   let poll: NodeJS.Timeout | undefined;
   let stopAt: NodeJS.Timeout | undefined;
+  let quitting = false;
 
+  /**
+   * Tear down, then resolve.
+   *
+   * The screen is restored *before* the fleet is stopped, and the order is
+   * deliberate: shutting the fleet down takes up to three seconds while
+   * processes die, and three seconds of a frozen full-screen view is
+   * indistinguishable from a hang. The terminal comes back first, the
+   * stopping is reported as ordinary text, and the process exits when the
+   * children are actually gone.
+   */
   const quit = (): void => {
+    if (quitting) return;
+    quitting = true;
     if (tick) clearInterval(tick);
     if (poll) clearInterval(poll);
     if (stopAt) clearTimeout(stopAt);
     screen.stop();
-    done();
+
+    const live = fleet.sessions().filter((s) => s.busy).length;
+    if (live > 0) {
+      process.stdout.write(
+        `avise: stopping ${live} running agent${live === 1 ? '' : 's'} and releasing what they held...\n`,
+      );
+    }
+    void fleet.shutdown(ledger).then(
+      () => done(),
+      () => done(),
+    );
   };
 
+  /**
+   * One keystroke.
+   *
+   * Written as an explicit cascade of modes rather than a table, because the
+   * precedence *is* the behaviour: while a prompt is being typed, `q` is the
+   * letter q. Getting that ordering wrong in a view that owns live processes
+   * does not produce a cosmetic bug -- it kills three agents mid-task because
+   * somebody typed the word "quick".
+   */
   screen.onKey((k: Key) => {
+    // 1. The launcher owns the keyboard, except for the keys that are its
+    //    own controls.
+    if (state.launcher !== null) {
+      if (k.name === 'escape') {
+        closeLauncher();
+        return;
+      }
+      if (available.length === 0) {
+        // Nothing to launch: any key closes it. Leaving it open with a field
+        // that cannot do anything is a dead end.
+        closeLauncher();
+        return;
+      }
+      if (k.name === 'up') {
+        launchRecipe = (launchRecipe - 1 + available.length) % available.length;
+        syncOverlays();
+        dirty = true;
+        return;
+      }
+      if (k.name === 'down') {
+        launchRecipe = (launchRecipe + 1) % available.length;
+        syncOverlays();
+        dirty = true;
+        return;
+      }
+      if (k.name === 'left' || k.name === 'right' || k.name === 'tab') {
+        const at = TRUST_LEVELS.indexOf(launchTrust);
+        const delta = k.name === 'left' ? -1 : 1;
+        launchTrust = TRUST_LEVELS[
+          (at + delta + TRUST_LEVELS.length) % TRUST_LEVELS.length
+        ] as Trust;
+        syncOverlays();
+        dirty = true;
+        return;
+      }
+      if (k.name === 'enter') {
+        const prompt = editor.commit();
+        if (prompt.trim() === '') {
+          flash('Give the agent something to do first.', 'warn');
+          syncOverlays();
+          return;
+        }
+        const chosen = available[launchRecipe];
+        const err = launch({
+          ...(chosen !== undefined ? { recipeId: chosen.recipe.id } : {}),
+          prompt,
+          trust: launchTrust,
+        });
+        closeLauncher();
+        if (err !== null) {
+          flash(err, 'error');
+          return;
+        }
+        // Straight into the new agent's pane. The thing a person wants to see
+        // after launching an agent is the agent.
+        focusAgent(fleet.size - 1, true);
+        flash(
+          `Launched ${chosen?.recipe.label ?? 'agent'} with trust: ${launchTrust}.`,
+          launchTrust === 'all' ? 'warn' : 'ok',
+        );
+        return;
+      }
+      editor.handle(k);
+      syncOverlays();
+      dirty = true;
+      return;
+    }
+
+    // 2. The composer owns the keyboard. Everything is a character.
+    if (state.compose !== null && composeTarget !== null) {
+      const verdict = editor.handle(k);
+      if (verdict === 'cancel') {
+        closeCompose();
+        return;
+      }
+      if (verdict === 'submit') {
+        const prompt = editor.commit();
+        const session = fleet.byHandle(composeTarget);
+        if (prompt.trim() === '') {
+          closeCompose();
+          return;
+        }
+        if (session === null) {
+          flash('That agent is gone.', 'error');
+          closeCompose();
+          return;
+        }
+        session.send(prompt);
+        flash(
+          session.busy && session.queued > 0
+            ? `Queued for ${session.handle}: it is mid-turn.`
+            : `Sent to ${session.handle}.`,
+          'ok',
+        );
+        // The composer stays open. Supervising several agents is a
+        // conversation, and closing the field after every line would make a
+        // follow-up cost two keystrokes more than it should.
+        syncOverlays();
+        return;
+      }
+      syncOverlays();
+      dirty = true;
+      return;
+    }
+
+    // 3. An overlay panel: any key closes it.
     if (state.showHelp || state.showMission) {
       state = { ...state, showHelp: false, showMission: false };
+      dirty = true;
       return;
     }
+
+    // 4. Quitting, which needs confirming when it would kill something.
     if (k.name === 'ctrl-c' || (k.name === 'char' && k.ch === 'q')) {
-      quit();
+      const live = fleet.sessions().filter((s) => s.busy).length;
+      if (live === 0 || state.confirmQuit) {
+        quit();
+        return;
+      }
+      state = { ...state, confirmQuit: true };
+      dirty = true;
       return;
     }
-    const count = snap.status.openConflicts.length;
-    const move = (d: number): void => {
-      if (count === 0) return;
-      const next = state.selected < 0 ? 0 : (state.selected + d + count) % count;
-      state = { ...state, selected: next };
-    };
-    if (k.name === 'up' || (k.name === 'char' && k.ch === 'k')) move(-1);
-    else if (k.name === 'down' || (k.name === 'char' && k.ch === 'j')) move(1);
-    else if (k.name === 'char' && k.ch === 'a') arbitrate('allow');
-    else if (k.name === 'char' && k.ch === 'd') arbitrate('deny');
-    else if (k.name === 'char' && k.ch === 'p') state = { ...state, showPets: !state.showPets };
-    else if (k.name === 'char' && k.ch === '?') state = { ...state, showHelp: true };
-    else if (k.name === 'char' && k.ch === 'm') state = { ...state, showMission: true };
-    else if (k.name === 'char' && k.ch === 'r') {
+    if (state.confirmQuit) {
+      state = { ...state, confirmQuit: false };
+      dirty = true;
+      // Fall through: the key the user pressed instead of q still does its job.
+    }
+
+    // 5. Fleet controls, in both panes.
+    if (k.name === 'char' && k.ch >= '1' && k.ch <= '9') {
+      focusAgent(Number(k.ch) - 1, true);
+      return;
+    }
+    if (k.name === 'tab') {
+      focusAgent(state.focus < 0 ? 0 : state.focus + 1, state.pane === 'agent');
+      return;
+    }
+    if (k.name === 'char' && k.ch === 'n') {
+      openLauncher();
+      return;
+    }
+    if (k.name === 'char' && (k.ch === 'i' || k.ch === 'c')) {
+      openCompose(focused() ?? cards()[0] ?? null);
+      return;
+    }
+    if (k.name === 'char' && k.ch === 'o') {
+      if (state.pane === 'agent') {
+        state = { ...state, pane: 'board' };
+      } else if (cards().length > 0) {
+        state = { ...state, pane: 'agent', focus: Math.max(0, state.focus), scroll: 0 };
+      } else {
+        flash('No agents are running. Press n to launch one.', 'warn');
+        return;
+      }
+      dirty = true;
+      return;
+    }
+    if (k.name === 'char' && k.ch === 'x') {
+      const card = focused();
+      const session = card === null ? null : fleet.byHandle(card.handle);
+      if (session === null) {
+        flash('No agent is focused.', 'warn');
+        return;
+      }
+      if (!session.busy) {
+        const dropped = session.clearQueue();
+        flash(
+          dropped > 0 ? `Cleared ${session.handle}'s queue.` : `${session.handle} is not running a turn.`,
+          'warn',
+        );
+        return;
+      }
+      session.interrupt();
+      flash(`Stopping ${session.handle}'s turn.`, 'warn');
+      return;
+    }
+    if (k.name === 'char' && k.ch === 'X') {
+      const card = focused();
+      const session = card === null ? null : fleet.byHandle(card.handle);
+      if (session === null) {
+        flash('No agent is focused.', 'warn');
+        return;
+      }
+      // Reaped before it is forgotten. Dropping the session without releasing
+      // its claims would leave the ledger holding scopes for a process that
+      // no longer exists and that avise is no longer watching -- which is the
+      // exact state the fleet exists to prevent, caused by the fleet.
+      const agentId = session.ledgerAgentId;
+      fleet.remove(session);
+      if (agentId !== null) fleet.reapAgent(ledger, agentId, session.name, 'stopped');
+      const remaining = cards().length;
+      state = {
+        ...state,
+        focus: remaining === 0 ? -1 : Math.min(state.focus, remaining - 1),
+        pane: remaining === 0 ? 'board' : state.pane,
+      };
+      flash(`Closed ${session.handle}.`, 'warn');
+      return;
+    }
+
+    // 6. The agent pane's own keys.
+    if (state.pane === 'agent') {
+      if (k.name === 'escape') {
+        state = { ...state, pane: 'board' };
+        dirty = true;
+        return;
+      }
+      if (k.name === 'enter') {
+        openCompose(focused());
+        return;
+      }
+      if (k.name === 'up' || (k.name === 'char' && k.ch === 'k')) {
+        const card = focused();
+        const max = card === null ? 0 : card.lines.length;
+        state = { ...state, scroll: Math.min(max, state.scroll + 3) };
+        dirty = true;
+        return;
+      }
+      if (k.name === 'down' || (k.name === 'char' && k.ch === 'j')) {
+        state = { ...state, scroll: Math.max(0, state.scroll - 3) };
+        dirty = true;
+        return;
+      }
+      if (k.name === 'char' && k.ch === 'g') {
+        state = { ...state, scroll: 0 };
+        dirty = true;
+        return;
+      }
+    } else {
+      // 7. The board's conflict selection.
+      const count = snap.status.openConflicts.length;
+      const move = (d: number): void => {
+        if (count === 0) return;
+        const next = state.selected < 0 ? 0 : (state.selected + d + count) % count;
+        state = { ...state, selected: next };
+        dirty = true;
+      };
+      if (k.name === 'up' || (k.name === 'char' && k.ch === 'k')) {
+        move(-1);
+        return;
+      }
+      if (k.name === 'down' || (k.name === 'char' && k.ch === 'j')) {
+        move(1);
+        return;
+      }
+      if (k.name === 'enter') {
+        openCompose(focused() ?? cards()[0] ?? null);
+        return;
+      }
+      if (k.name === 'char' && k.ch === 'a') {
+        arbitrate('allow');
+        return;
+      }
+      if (k.name === 'char' && k.ch === 'd') {
+        arbitrate('deny');
+        return;
+      }
+    }
+
+    // 8. Everything else.
+    if (k.name === 'char' && k.ch === 'p') {
+      state = { ...state, showPets: !state.showPets };
+      dirty = true;
+    } else if (k.name === 'char' && k.ch === '?') {
+      state = { ...state, showHelp: true };
+      dirty = true;
+    } else if (k.name === 'char' && k.ch === 'm') {
+      state = { ...state, showMission: true };
+      dirty = true;
+    } else if (k.name === 'char' && k.ch === 'r') {
       snap = readSnapshot(ledger);
       flash('Reread the ledger.', 'ok');
     } else if (k.name === 'char' && k.ch === 't') {
@@ -787,6 +1578,7 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
       const next = names[(names.indexOf(theme.name) + 1) % names.length] as string;
       theme = resolveTheme(next);
       u = new Ui(caps, theme);
+      syncOverlays();
       flash(`Theme: ${next}`, 'ok');
     }
   });
@@ -794,26 +1586,122 @@ export async function runWatch(opts: RunWatchOptions): Promise<void> {
   screen.onResized(() => {
     // The Ui caches the width it was built with, so a resize needs a new one.
     u = new Ui({ ...caps, width: Math.max(40, Math.min(200, screen.columns)) }, theme);
+    // And the overlays cache a field width measured from the old one, so a
+    // resize that is not followed by this leaves a caret in the wrong column.
+    syncOverlays();
+    dirty = true;
   });
 
   screen.start();
 
   const draw = (): void => {
     const now = Date.now();
+    if (pendingNotice !== null) {
+      flash(pendingNotice.text, pendingNotice.level);
+      pendingNotice = null;
+    }
     if (state.flash !== null && now > flashUntil) state = { ...state, flash: null };
     state = { ...state, elapsed: now - started, now };
-    screen.render(frame(u, snap, state, screen.rows));
+    const projected = projectFleet(fleet);
+    // A focus index that outlived its session. Fixed here rather than in every
+    // handler that can remove one, because this is the single place that sees
+    // the roster and the state together on every frame.
+    if (state.focus >= projected.cards.length) {
+      state = {
+        ...state,
+        focus: projected.cards.length - 1,
+        pane: projected.cards.length === 0 ? 'board' : state.pane,
+      };
+    }
+    if (state.compose !== null) syncOverlays();
+    screen.render(frame(u, snap, state, screen.rows, projected));
+    dirty = false;
   };
 
   tick = setInterval(draw, frameMs);
   poll = setInterval(() => {
     snap = readSnapshot(ledger);
+    fleet.reconcile(ledger);
     if (state.selected >= snap.status.openConflicts.length) {
       state = { ...state, selected: snap.status.openConflicts.length - 1 };
     }
   }, pollMs);
   if (opts.durationMs !== undefined) stopAt = setTimeout(quit, opts.durationMs);
 
+  if (opts.launch !== undefined) {
+    const err = launch(opts.launch);
+    if (err !== null) flash(err, 'error');
+    else {
+      focusAgent(0, true);
+      if (opts.launch.trust === 'all') {
+        flash('Trust: all. This agent may run shell commands without asking.', 'warn');
+      }
+    }
+  }
+
   draw();
   await finished;
+}
+
+/**
+ * `avise run` in a pipe: run the agents, print the transcript, exit.
+ *
+ * Not a fallback that does less -- a different and equally real mode. In CI,
+ * in a script, or piped into a file, what is wanted is the agent's work and a
+ * truthful exit status, and that is exactly what frames would destroy. The
+ * reaping still happens, which is the part that matters: a CI job killed
+ * mid-run must not leave claims behind in a shared ledger.
+ */
+async function streamToStdout(
+  fleet: Fleet,
+  ledger: Ledger,
+  u: Ui,
+  durationMs?: number,
+): Promise<void> {
+  const deadline = durationMs === undefined ? null : Date.now() + durationMs;
+  const seen = new Map<string, number>();
+
+  const drain = (): void => {
+    for (const session of fleet.sessions()) {
+      const from = seen.get(session.handle) ?? 0;
+      const lines = session.transcript.all().filter((l) => l.seq > from);
+      if (lines.length === 0) continue;
+      seen.set(session.handle, lines[lines.length - 1]!.seq);
+      for (const line of lines) {
+        const tag = line.kind === 'tool' ? `${line.label ?? 'tool'}: ` : '';
+        process.stdout.write(`${session.handle}  ${tag}${line.text}\n`);
+      }
+    }
+  };
+
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 120));
+    drain();
+    // Reconciled here too, and the comment above is only true because of this
+    // line. Without it nothing ever binds a session to the ledger row it
+    // registered as, so `shutdown` finds no agent id to reap and the claims
+    // outlive the run -- which is the whole bug this module exists to
+    // prevent, reintroduced in the mode that most needs it. A piped run is
+    // usually CI, and a CI job that leaks claims into a shared ledger blocks
+    // every other agent until the lease lapses.
+    fleet.reconcile(ledger);
+    const live = fleet.sessions().some((s) => s.busy);
+    if (!live) break;
+    if (deadline !== null && Date.now() > deadline) {
+      process.stdout.write('avise: time limit reached; stopping the agents\n');
+      break;
+    }
+  }
+
+  await fleet.shutdown(ledger);
+  drain();
+
+  const failed = fleet.sessions().filter((s) => s.error !== null);
+  if (failed.length > 0) {
+    for (const s of failed) process.stderr.write(`avise: ${s.handle} ${s.error}\n`);
+    // A non-zero code, because a script that cannot tell a failed agent from a
+    // successful one will treat every run as a success.
+    process.exitCode = 1;
+  }
+  void u;
 }
