@@ -57,7 +57,7 @@ export interface RequestRecord {
   durationMs: number;
   status: number;
   outcome: Outcome;
-  /** Request path, which is a fixed route set and names no scope. */
+  /** Allow-listed route label; unrecognized paths are collapsed to `other`. */
   path: string;
   method: string;
   /** Conflicts this call reported, where it is a kind of call that can. */

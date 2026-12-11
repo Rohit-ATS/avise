@@ -162,6 +162,32 @@ test('the token never appears in a log line, at any level', async () => {
   }
 });
 
+test('request paths cannot leak credentials into logs', async () => {
+  const h = await startServer('default');
+  try {
+    const cases = [
+      { requestPath: `/unknown/${h.joinToken}`, loggedPath: 'other' },
+      { requestPath: `/backend/${h.joinToken}`, loggedPath: '/backend/:method' },
+    ];
+
+    for (const [index, testCase] of cases.entries()) {
+      const response = await fetch(`${h.base}${testCase.requestPath}`, {
+        headers: { authorization: `Bearer ${h.joinToken}` },
+      });
+      assert.equal(response.status, 403);
+      await response.text();
+      await untilCount(() => h.lines.length, index + 1, 'the request log line');
+
+      const entry = JSON.parse(h.lines[index]!) as Record<string, unknown>;
+      assert.equal(entry['path'], testCase.loggedPath);
+    }
+
+    assert.ok(!h.lines.join('\n').includes(h.joinToken), 'the path must not leak the join token');
+  } finally {
+    await h.close();
+  }
+});
+
 test('an intent summary is withheld by default and included when verbose', async () => {
   const summary = 'rewrite the payment retry path before the audit';
 

@@ -17,7 +17,7 @@ import {
 } from './limits.js';
 import { createLogger, type LogLevel, type RequestRecord } from './logging.js';
 import { Metrics, PROMETHEUS_CONTENT_TYPE, type Outcome } from './metrics.js';
-import { handleRelayRpc, relayArgs, relayMethodOf } from './relay.js';
+import { handleRelayRpc, isRelayRpcPath, relayArgs, relayMethodOf } from './relay.js';
 import { createServer, SERVER_VERSION, type AviseContext, type ToolObservation } from './server.js';
 
 /**
@@ -82,6 +82,14 @@ function isProbe(path: string, method: string): boolean {
   return (path === '/health' || path === '/healthz') && method.toUpperCase() === 'GET';
 }
 
+const LOGGED_PATHS = new Set(['/health', '/healthz', '/metrics', '/mcp']);
+
+function pathForLog(path: string): string {
+  if (LOGGED_PATHS.has(path)) return path;
+  if (isRelayRpcPath(path)) return '/backend/:method';
+  return 'other';
+}
+
 export interface HttpSurfaceOptions {
   /** Overrides for any cap. Anything omitted takes its default. */
   limits?: Partial<Limits> | undefined;
@@ -143,7 +151,7 @@ export function createHttpSurface(ctx: AviseContext, opts: HttpSurfaceOptions = 
         durationMs: performance.now() - startedAt,
         status,
         outcome,
-        path: url.pathname,
+        path: pathForLog(url.pathname),
         method,
         conflicts,
         summary,
