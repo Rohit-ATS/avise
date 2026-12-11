@@ -174,8 +174,57 @@ Restart your agent, then watch it:
 
 ```bash
 avise status    # agents, held scopes, expiring leases, open conflicts
+avise watch     # the same, live, with a pet per agent
 avise doctor    # checks the install and says how to fix what is wrong
 ```
+
+## Running agents from avise
+
+Agents do not have to be started beside avise. They can be started *by* it:
+
+```bash
+avise run "add retry handling to the payment client"
+avise agents                 # which agent CLIs are installed here
+avise run "..." --with codex --trust all
+```
+
+`run` launches the agent as a child process, hands it the prompt, and opens
+the live view with that agent in it. From there `i` sends it another prompt,
+`n` launches a second one, `x` stops a turn, and `1`-`9` switch between
+transcripts — so one terminal supervises the whole fleet.
+
+Agents run headless, in the streaming structured mode they all provide, and
+avise parses that stream. So a pane shows **"Edit  src/payments/index.ts"**
+and **"declare_intent  file:src/a.ts=MODIFY"** rather than a wall of
+terminal escape codes. avise is not a terminal emulator and does not try to
+be one: hosting an agent’s own full-screen UI would mean implementing VT100,
+and every gap in that implementation shows up as corruption in the one view
+you are trusting to tell you the truth.
+
+`--trust` is the only dangerous setting, so it is a named scale rather than a
+flag, and the level is drawn on every row of every frame:
+
+| level | what the agent may do |
+|---|---|
+| `read` | read and plan only; refuses to write or run anything |
+| `edits` | edit files; refuses to run shell commands. **Default.** |
+| `all` | edit files *and* run shell commands without asking |
+
+The prompt always travels to the agent over stdin, never in its command line.
+A prompt is attacker-shaped text, and on Windows an npm shim has to be
+launched through `cmd.exe` — over stdin there is no quoting to get wrong.
+
+### Why launching through avise is different
+
+Because avise started the process, it is the one thing that can see both the
+process table and the claims. When a supervised agent dies holding a lease,
+avise releases the lease within seconds, marks the intent `abandoned` rather
+than `done`, and closes the conflicts that agent was causing — so whoever was
+blocked finds the scope free the next time they ask.
+
+Nothing outside the supervisor can do that. A terminal multiplexer can show
+you several agents; it cannot tell you that one of them is dead and holding
+`packages/api/src/routes.ts`.
 
 ## The loop an agent follows
 
@@ -188,7 +237,10 @@ avise doctor    # checks the install and says how to fix what is wrong
 4. `claim_scope` to take an expiring lease, then do the work.
 5. `announce_done` to release it, so blocked agents can proceed.
 
-Leases expire on their own, so a crashed agent can never wedge the repository.
+Leases expire on their own, so a crashed agent can never wedge the repository
+for longer than one lease. An agent launched with [`avise run`](#running-agents-from-avise)
+does better than that: avise is watching the process, so it frees the claims
+within seconds of the exit rather than at the end of the lease.
 
 ## Scopes
 
@@ -297,7 +349,7 @@ Running one for a team, how agents join, and a worked two-host example:
 | `packages/core` | scope parsing, the conflict matrix, the evaluator, the formatter. **Pure** — no filesystem, network or database, enforced by a build check. |
 | `packages/ledger` | SQLite persistence: agents, intents, claims, conflicts, decisions, and an append-only event log. |
 | `packages/server` | the MCP server and its eight tools, over stdio and HTTP; the relay client, and the relay RPC surface it calls. |
-| `packages/cli` | `avise init / status / guard / arbitrate / doctor / mission / mcp`. |
+| `packages/cli` | `avise init / status / watch / run / agents / guard / arbitrate / doctor / mission / mcp`, the themed terminal UI, and the agent supervisor. |
 | `packages/hooks` | the opt-in PreToolUse and pre-commit hook templates. |
 
 Design decisions and their reasoning: [`docs/decisions.md`](docs/decisions.md).
